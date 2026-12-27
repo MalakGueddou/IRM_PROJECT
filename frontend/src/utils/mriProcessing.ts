@@ -1,0 +1,572 @@
+export type CodecMode = 'inn-xor' | 'zeromask' | 'jpeg';
+
+export interface HistogramBin {
+  bin: number;
+  rangeStart: number;
+  count: number;
+}
+
+export interface CompressionRunResult {
+  codec: CodecMode;
+  size: number;
+  originalU8: Uint8Array;
+  originalNorm: Float32Array;
+  reconstructedU8: Uint8Array;
+  reconstructedNorm: Float32Array;
+  brainMask: Uint8Array;
+  brainThreshold: number;
+  rawBytes: number;
+  compressedBytes: number;
+  compressedPayload: Uint8Array;
+  reductionPct: number;
+  ratio: number;
+  maxDiff: number;
+  meanDiff: number;
+  isLossless: boolean;
+  psnrFull: number;
+  psnrBrain: number;
+  ssimFull: number;
+  ssimBrain: number;
+  brainPixelRatio: number;
+  zeroRatioB: number;
+  encodeMs: number;
+  decodeMs: number;
+  encodedPreviewHex: string;
+  histogram: HistogramBin[];
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Impossible de charger cette image.'));
+    img.src = src;
+  });
+}
+
+function pixelUnshuffle2x(src: Uint8Array, h: number, w: number, c: number): Uint8Array {
+  const nh = h >> 1;
+  const nw = w >> 1;
+  const nc = c * 4;
+  const out = new Uint8Array(nc * nh * nw);
+  for (let ch = 0; ch < c; ch++) {
+    for (let y = 0; y < nh; y++) {
+      for (let x = 0; x < nw; x++) {
+        for (let dy = 0; dy < 2; dy++) {
+          for (let dx = 0; dx < 2; dx++) {
+            const outCh = ch * 4 + dy * 2 + dx;
+            out[outCh * nh * nw + y * nw + x] =
+              src[ch * h * w + (y * 2 + dy) * w + (x * 2 + dx)];
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function pixelShuffle2x(src: Uint8Array, h: number, w: number, c: number): Uint8Array {
+  const nh = h * 2;
+  const nw = w * 2;
+  const nc = c >> 2;
+  const out = new Uint8Array(nc * nh * nw);
+  for (let ch = 0; ch < nc; ch++) {
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        for (let dy = 0; dy < 2; dy++) {
+          for (let dx = 0; dx < 2; dx++) {
+            const inCh = ch * 4 + dy * 2 + dx;
+            out[ch * nh * nw + (y * 2 + dy) * nw + (x * 2 + dx)] =
+              src[inCh * h * w + y * w + x];
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+async function deflateBytes(input: Uint8Array): Promise<Uint8Array> {
+  if (typeof CompressionStream !== 'undefined') {
+    const stream = new CompressionStream('deflate');
+    const writer = stream.writable.getWriter();
+    const copy = new Uint8Array(input.byteLength);
+    copy.set(input);
+    await writer.write(copy);
+    await writer.close();
+    const buffer = await new Response(stream.readable).arrayBuffer();
+    return new Uint8Array(buffer);
+  }
+  const out: number[] = [];
+  let i = 0;
+  while (i < input.length) {
+    let run = 1;
+    while (i + run < input.length && input[i + run] === input[i] && run < 255) run++;
+    out.push(run, input[i]);
+    i += run;
+  }
+  return new Uint8Array(out);
+}
+
+async function inflateBytes(compressed: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream !== 'undefined') {
+    const stream = new DecompressionStream('deflate');
+    const writer = stream.writable.getWriter();
+    const copy = new Uint8Array(compressed.byteLength);
+    copy.set(compressed);
+    await writer.write(copy);
+    await writer.close();
+    const buffer = await new Response(stream.readable).arrayBuffer();
+    return new Uint8Array(buffer);
+  }
+  const out: number[] = [];
+  for (let i = 0; i < compressed.length; i += 2) {
+    const run = compressed[i];
+    const val = compressed[i + 1];
+    for (let k = 0; k < run; k++) out.push(val);
+  }
+  return new Uint8Array(out);
+}
+
+function bytesToHexPreview(bytes: Uint8Array, limit = 14): string {
+  return Array.from(bytes.slice(0, limit))
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join(' ');
+}
+
+function base64ToUint8(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function computePsnr(a: Float32Array, b: Float32Array, mask?: Uint8Array): number {
+  let sum = 0;
+  let count = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (mask && !mask[i]) continue;
+    const d = a[i] - b[i];
+    sum += d * d;
+    count++;
+  }
+  if (count === 0) return 0;
+  const mse = sum / count;
+  if (mse === 0) return Infinity;
+  return 10 * Math.log10(1.0 / mse);
+}
+
+function computeSsim(
+  a: Float32Array,
+  b: Float32Array,
+  size: number,
+  mask?: Uint8Array
+): number {
+  const c1 = 0.01 * 0.01;
+  const c2 = 0.03 * 0.03;
+  const win = 8;
+  let total = 0;
+  let windows = 0;
+
+  for (let by = 0; by < size; by += win) {
+    for (let bx = 0; bx < size; bx += win) {
+      let sA = 0;
+      let sB = 0;
+      let n = 0;
+      for (let dy = 0; dy < win; dy++) {
+        for (let dx = 0; dx < win; dx++) {
+          const idx = (by + dy) * size + (bx + dx);
+          if (mask && !mask[idx]) continue;
+          sA += a[idx];
+          sB += b[idx];
+          n++;
+        }
+      }
+      if (n < 4) continue;
+      const mA = sA / n;
+      const mB = sB / n;
+      let vA = 0;
+      let vB = 0;
+      let cov = 0;
+      for (let dy = 0; dy < win; dy++) {
+        for (let dx = 0; dx < win; dx++) {
+          const idx = (by + dy) * size + (bx + dx);
+          if (mask && !mask[idx]) continue;
+          const da = a[idx] - mA;
+          const db = b[idx] - mB;
+          vA += da * da;
+          vB += db * db;
+          cov += da * db;
+        }
+      }
+      vA /= n;
+      vB /= n;
+      cov /= n;
+      total += ((2 * mA * mB + c1) * (2 * cov + c2)) / ((mA * mA + mB * mB + c1) * (vA + vB + c2));
+      windows++;
+    }
+  }
+  return windows > 0 ? total / windows : 1;
+}
+
+function buildHistogram(u8: Uint8Array, numBins = 32): HistogramBin[] {
+  const counts = new Array<number>(numBins).fill(0);
+  const binSize = 256 / numBins;
+  for (let i = 0; i < u8.length; i++) {
+    const idx = Math.min(numBins - 1, Math.floor(u8[i] / binSize));
+    counts[idx]++;
+  }
+  return counts.map((count, bin) => ({
+    bin,
+    rangeStart: Math.round(bin * binSize),
+    count,
+  }));
+}
+
+export async function runMriCompressionPipeline(
+  src: string,
+  codec: CodecMode,
+  jpegQuality = 60,
+  brainThreshold = 0.05
+): Promise<CompressionRunResult> {
+  const size = 128;
+  const img = await loadImage(src);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Contexte Canvas 2D indisponible.');
+
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, size, size);
+  const scale = Math.min(size / img.width, size / img.height);
+  const dw = Math.round(img.width * scale);
+  const dh = Math.round(img.height * scale);
+  ctx.drawImage(img, Math.round((size - dw) / 2), Math.round((size - dh) / 2), dw, dh);
+
+  const imgData = ctx.getImageData(0, 0, size, size);
+  const rgba = imgData.data;
+
+  const originalU8 = new Uint8Array(size * size);
+  const originalNorm = new Float32Array(size * size);
+  const brainMask = new Uint8Array(size * size);
+  let brainCount = 0;
+
+  for (let i = 0; i < size * size; i++) {
+    const g = Math.round(0.299 * rgba[i * 4] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2]);
+    originalU8[i] = g;
+    const norm = g / 255;
+    originalNorm[i] = norm;
+    if (norm > brainThreshold) {
+      brainMask[i] = 1;
+      brainCount++;
+    }
+    rgba[i * 4] = g;
+    rgba[i * 4 + 1] = g;
+    rgba[i * 4 + 2] = g;
+    rgba[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const u1 = pixelUnshuffle2x(originalU8, 128, 128, 1);
+  const u2 = pixelUnshuffle2x(u1, 64, 64, 4);
+  const halfLen = 8 * 32 * 32;
+  const groupA = u2.slice(0, halfLen);
+  const groupB = u2.slice(halfLen);
+
+  let zerosB = 0;
+  for (let i = 0; i < halfLen; i++) {
+    if (groupB[i] === 0) zerosB++;
+  }
+
+  let reconstructedU8: Uint8Array;
+  let compressedPayload: Uint8Array;
+  let encodeMs = 0;
+  let decodeMs = 0;
+
+  if (codec === 'inn-xor') {
+    const t0 = performance.now();
+    const residual = new Uint8Array(halfLen);
+    for (let i = 0; i < halfLen; i++) {
+      residual[i] = groupB[i] ^ groupA[i];
+    }
+    const payload = new Uint8Array(u2.length);
+    payload.set(groupA, 0);
+    payload.set(residual, halfLen);
+    compressedPayload = await deflateBytes(payload);
+    encodeMs = performance.now() - t0;
+
+    const t1 = performance.now();
+    const inflated = await inflateBytes(compressedPayload);
+    const recA = inflated.slice(0, halfLen);
+    const recRes = inflated.slice(halfLen);
+    const recB = new Uint8Array(halfLen);
+    for (let i = 0; i < halfLen; i++) {
+      recB[i] = recRes[i] ^ recA[i];
+    }
+    const merged = new Uint8Array(u2.length);
+    merged.set(recA, 0);
+    merged.set(recB, halfLen);
+    const s1 = pixelShuffle2x(merged, 32, 32, 16);
+    reconstructedU8 = pixelShuffle2x(s1, 64, 64, 4);
+    decodeMs = performance.now() - t1;
+  } else if (codec === 'zeromask') {
+    const t0 = performance.now();
+    const maskByteLen = halfLen >> 3;
+    const maskBits = new Uint8Array(maskByteLen);
+    const nonZeros: number[] = [];
+    for (let i = 0; i < halfLen; i++) {
+      if (groupB[i] !== 0) {
+        maskBits[i >> 3] |= 1 << (i & 7);
+        nonZeros.push(groupB[i]);
+      }
+    }
+    const payload = new Uint8Array(halfLen + maskByteLen + nonZeros.length);
+    payload.set(groupA, 0);
+    payload.set(maskBits, halfLen);
+    payload.set(nonZeros, halfLen + maskByteLen);
+    compressedPayload = await deflateBytes(payload);
+    encodeMs = performance.now() - t0;
+
+    const t1 = performance.now();
+    const inflated = await inflateBytes(compressedPayload);
+    const recA = inflated.slice(0, halfLen);
+    const recMask = inflated.slice(halfLen, halfLen + maskByteLen);
+    const recVals = inflated.slice(halfLen + maskByteLen);
+    const recB = new Uint8Array(halfLen);
+    let cursor = 0;
+    for (let i = 0; i < halfLen; i++) {
+      if ((recMask[i >> 3] & (1 << (i & 7))) !== 0) {
+        recB[i] = recVals[cursor++];
+      }
+    }
+    const merged = new Uint8Array(u2.length);
+    merged.set(recA, 0);
+    merged.set(recB, halfLen);
+    const s1 = pixelShuffle2x(merged, 32, 32, 16);
+    reconstructedU8 = pixelShuffle2x(s1, 64, 64, 4);
+    decodeMs = performance.now() - t1;
+  } else {
+    const t0 = performance.now();
+    const qNorm = Math.max(0.1, Math.min(0.95, jpegQuality / 100));
+    const dataUrl = canvas.toDataURL('image/jpeg', qNorm);
+    const b64 = dataUrl.split(',')[1] ?? '';
+    compressedPayload = base64ToUint8(b64);
+    encodeMs = performance.now() - t0;
+
+    const t1 = performance.now();
+    const jImg = await loadImage(dataUrl);
+    const jCanvas = document.createElement('canvas');
+    jCanvas.width = size;
+    jCanvas.height = size;
+    const jCtx = jCanvas.getContext('2d', { willReadFrequently: true });
+    if (!jCtx) throw new Error('Contexte JPEG indisponible.');
+    jCtx.drawImage(jImg, 0, 0, size, size);
+    const jRgba = jCtx.getImageData(0, 0, size, size).data;
+    reconstructedU8 = new Uint8Array(size * size);
+    for (let i = 0; i < size * size; i++) {
+      reconstructedU8[i] = Math.round(
+        0.299 * jRgba[i * 4] + 0.587 * jRgba[i * 4 + 1] + 0.114 * jRgba[i * 4 + 2]
+      );
+    }
+    decodeMs = performance.now() - t1;
+  }
+
+  const reconstructedNorm = new Float32Array(size * size);
+  let maxDiff = 0;
+  let sumDiff = 0;
+  for (let i = 0; i < originalU8.length; i++) {
+    reconstructedNorm[i] = reconstructedU8[i] / 255;
+    const d = Math.abs(originalU8[i] - reconstructedU8[i]);
+    if (d > maxDiff) maxDiff = d;
+    sumDiff += d;
+  }
+
+  const rawBytes = originalU8.length;
+  const compressedBytes = compressedPayload.byteLength;
+  const reductionPct = ((rawBytes - compressedBytes) / rawBytes) * 100;
+  const ratio = compressedBytes > 0 ? rawBytes / compressedBytes : 1;
+
+  return {
+    codec,
+    size,
+    originalU8,
+    originalNorm,
+    reconstructedU8,
+    reconstructedNorm,
+    brainMask,
+    brainThreshold,
+    rawBytes,
+    compressedBytes,
+    compressedPayload,
+    reductionPct,
+    ratio,
+    maxDiff,
+    meanDiff: sumDiff / originalU8.length,
+    isLossless: maxDiff === 0,
+    psnrFull: computePsnr(originalNorm, reconstructedNorm),
+    psnrBrain: computePsnr(originalNorm, reconstructedNorm, brainMask),
+    ssimFull: computeSsim(originalNorm, reconstructedNorm, size),
+    ssimBrain: computeSsim(originalNorm, reconstructedNorm, size, brainMask),
+    brainPixelRatio: brainCount / (size * size),
+    zeroRatioB: zerosB / halfLen,
+    encodeMs,
+    decodeMs,
+    encodedPreviewHex: bytesToHexPreview(compressedPayload, 14),
+    histogram: buildHistogram(originalU8, 32),
+  };
+}
+
+export function renderArrayToCanvas(
+  canvas: HTMLCanvasElement,
+  data: Float32Array | Uint8Array,
+  size: number,
+  options: {
+    transpose?: boolean;
+    originLower?: boolean;
+    brainMask?: Uint8Array;
+    showMaskOutline?: boolean;
+  } = {}
+) {
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const imgData = ctx.createImageData(size, size);
+  const { transpose = false, originLower = false, brainMask, showMaskOutline = false } = options;
+
+  const getIndex = (x: number, y: number): number => {
+    const sy = originLower ? size - 1 - y : y;
+    return transpose ? x * size + sy : sy * size + x;
+  };
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const srcIdx = getIndex(x, y);
+      const rawVal = data instanceof Uint8Array ? data[srcIdx] : Math.round(data[srcIdx] * 255);
+      const v = Math.max(0, Math.min(255, rawVal));
+      const dst = (y * size + x) * 4;
+
+      let r = v;
+      let g = v;
+      let b = v;
+
+      if (showMaskOutline && brainMask && brainMask[srcIdx]) {
+        const isEdge =
+          (x > 0 && !brainMask[getIndex(x - 1, y)]) ||
+          (x < size - 1 && !brainMask[getIndex(x + 1, y)]) ||
+          (y > 0 && !brainMask[getIndex(x, y - 1)]) ||
+          (y < size - 1 && !brainMask[getIndex(x, y + 1)]);
+        if (isEdge) {
+          r = 56;
+          g = 189;
+          b = 248;
+        }
+      }
+
+      imgData.data[dst] = r;
+      imgData.data[dst + 1] = g;
+      imgData.data[dst + 2] = b;
+      imgData.data[dst + 3] = 255;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+export function renderDiffHeatmapToCanvas(
+  canvas: HTMLCanvasElement,
+  a: Float32Array,
+  b: Float32Array | Uint8Array,
+  size: number,
+  options: {
+    gain?: number;
+    transpose?: boolean;
+    originLower?: boolean;
+    brainMask?: Uint8Array;
+    maskOnly?: boolean;
+  } = {}
+) {
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  const { gain = 12, transpose = false, originLower = false, brainMask, maskOnly = false } = options;
+  const imgData = ctx.createImageData(size, size);
+
+  const getIndex = (x: number, y: number): number => {
+    const sy = originLower ? size - 1 - y : y;
+    return transpose ? x * size + sy : sy * size + x;
+  };
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const srcIdx = getIndex(x, y);
+      const bNorm = b instanceof Uint8Array ? b[srcIdx] / 255 : b[srcIdx];
+      const diff = maskOnly && brainMask && !brainMask[srcIdx] ? 0 : Math.abs(a[srcIdx] - bNorm);
+      const t = Math.max(0, Math.min(1, diff * gain));
+
+      let r = 0;
+      let g = 0;
+      let bl = 0;
+      if (t < 0.35) {
+        const k = t / 0.35;
+        r = Math.round(7 + k * 25);
+        g = Math.round(12 + k * 145);
+        bl = Math.round(24 + k * 195);
+      } else if (t < 0.72) {
+        const k = (t - 0.35) / 0.37;
+        r = Math.round(32 + k * 212);
+        g = Math.round(157 + k * 18);
+        bl = Math.round(219 - k * 190);
+      } else {
+        const k = (t - 0.72) / 0.28;
+        r = Math.round(244 + k * 11);
+        g = Math.round(175 + k * 75);
+        bl = Math.round(29 + k * 215);
+      }
+
+      const dst = (y * size + x) * 4;
+      imgData.data[dst] = r;
+      imgData.data[dst + 1] = g;
+      imgData.data[dst + 2] = bl;
+      imgData.data[dst + 3] = 255;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+export function downloadReconstructedPng(
+  data: Uint8Array,
+  size: number,
+  filename: string
+) {
+  const canvas = document.createElement('canvas');
+  renderArrayToCanvas(canvas, data, size);
+  const url = canvas.toDataURL('image/png');
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+export function downloadBinaryPayload(bytes: Uint8Array, filename: string) {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
