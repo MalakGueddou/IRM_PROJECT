@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   BarChart3,
-  Download,
   LineChart,
   Menu,
   Moon,
@@ -13,7 +12,6 @@ import { BRAIN_ASSETS, StudioTab } from './data/projectData';
 import { StudioSection } from './components/StudioSection';
 import { ResultsSection } from './components/ResultsSection';
 import { EvaluationSection } from './components/EvaluationSection';
-import { StreamlitExportModal } from './components/StreamlitExportModal';
 
 const NAV_TABS: { id: StudioTab; label: string; icon: typeof Activity }[] = [
   { id: 'studio', label: 'Studio', icon: Activity },
@@ -24,7 +22,6 @@ const NAV_TABS: { id: StudioTab; label: string; icon: typeof Activity }[] = [
 export default function App() {
   const [activeTab, setActiveTab] = useState<StudioTab>('studio');
   const [isDark, setIsDark] = useState<boolean>(true);
-  const [exportOpen, setExportOpen] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
 
   useEffect(() => {
@@ -193,8 +190,6 @@ export default function App() {
           {activeTab === 'evaluation' && <EvaluationSection isDark={isDark} />}
         </main>
       </div>
-
-      <StreamlitExportModal open={exportOpen} onClose={() => setExportOpen(false)} />
     </div>
   );
 }

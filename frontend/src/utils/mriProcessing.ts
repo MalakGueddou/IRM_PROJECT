@@ -570,3 +570,85 @@ export function downloadBinaryPayload(bytes: Uint8Array, filename: string) {
   link.remove();
   URL.revokeObjectURL(url);
 }
+
+
+interface RemoteCompressResponse {
+  size: number;
+  originalU8: number[];
+  reconstructedU8: number[];
+  compressedPayloadB64: string;
+  rawBytes: number;
+  compressedBytes: number;
+  maxDiff: number;
+  meanDiff: number;
+  psnrFull: number | null;
+  psnrBrain: number | null;
+  ssimFull: number;
+  ssimBrain: number;
+  brainPixelRatio: number;
+  encodeMs: number;
+  decodeMs: number;
+}
+
+export async function runRemoteApiCompression(
+  file: File,
+  apiUrl: string,
+  brainThreshold = 0.05
+): Promise<CompressionRunResult> {
+  const endpoint = `${apiUrl.replace(/\/+$/, '')}/compress`;
+  const form = new FormData();
+  form.append('file', file);
+  const response = await fetch(endpoint, { method: 'POST', body: form });
+  if (!response.ok) {
+    let detail = `Erreur API (${response.status})`;
+    try {
+      const errBody = (await response.json()) as { detail?: string };
+      if (errBody.detail) detail = errBody.detail;
+    } catch {}
+    throw new Error(detail);
+  }
+  const data = (await response.json()) as RemoteCompressResponse;
+  const originalU8 = new Uint8Array(data.originalU8);
+  const reconstructedU8 = new Uint8Array(data.reconstructedU8);
+  const originalNorm = new Float32Array(originalU8.length);
+  const reconstructedNorm = new Float32Array(reconstructedU8.length);
+  const brainMask = new Uint8Array(originalU8.length);
+  for (let i = 0; i < originalU8.length; i++) {
+    originalNorm[i] = originalU8[i] / 255;
+    reconstructedNorm[i] = reconstructedU8[i] / 255;
+    if (originalNorm[i] > brainThreshold) brainMask[i] = 1;
+  }
+  const compressedPayload = base64ToUint8(data.compressedPayloadB64);
+  const rawBytes = data.rawBytes || originalU8.length;
+  const compressedBytes = data.compressedBytes || compressedPayload.byteLength;
+  const reductionPct = rawBytes > 0 ? ((rawBytes - compressedBytes) / rawBytes) * 100 : 0;
+  const ratio = compressedBytes > 0 ? rawBytes / compressedBytes : 1;
+  return {
+    codec: 'inn-xor',
+    size: data.size,
+    originalU8,
+    originalNorm,
+    reconstructedU8,
+    reconstructedNorm,
+    brainMask,
+    brainThreshold,
+    rawBytes,
+    compressedBytes,
+    compressedPayload,
+    reductionPct,
+    ratio,
+    maxDiff: data.maxDiff,
+    meanDiff: data.meanDiff,
+    isLossless: data.maxDiff === 0,
+    psnrFull: data.psnrFull === null ? Infinity : data.psnrFull,
+    psnrBrain: data.psnrBrain === null ? Infinity : data.psnrBrain,
+    ssimFull: data.ssimFull,
+    ssimBrain: data.ssimBrain,
+    brainPixelRatio: data.brainPixelRatio,
+    zeroRatioB: 0,
+    encodeMs: data.encodeMs,
+    decodeMs: data.decodeMs,
+    encodedPreviewHex: bytesToHexPreview(compressedPayload, 14),
+    histogram: buildHistogram(originalU8, 32),
+  };
+}

@@ -30,6 +30,7 @@ import {
   renderArrayToCanvas,
   renderDiffHeatmapToCanvas,
   runMriCompressionPipeline,
+  runRemoteApiCompression,
 } from '../utils/mriProcessing';
 
 interface SessionHistoryItem {
@@ -62,8 +63,11 @@ function computeMse(a: Float32Array, b: Float32Array): number {
   return a.length > 0 ? sum / a.length : 0;
 }
 
+const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.trim() || '';
+
 export function StudioSection({ isDark }: StudioSectionProps) {
   const [uploadedUrl, setUploadedUrl] = useState<string | null>(null);
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [uploadedName, setUploadedName] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [isRunning, setIsRunning] = useState<boolean>(false);
@@ -87,7 +91,7 @@ export function StudioSection({ isDark }: StudioSectionProps) {
     setIsRunning(true);
     setErrorMsg(null);
 
-    runMriCompressionPipeline(uploadedUrl, 'inn-xor', 90, 0.05)
+    (CONFIGURED_API_URL && uploadedFile ? runRemoteApiCompression(uploadedFile, CONFIGURED_API_URL, 0.05) : runMriCompressionPipeline(uploadedUrl, 'inn-xor', 90, 0.05))
       .then((res) => {
         if (!active) return;
         setResult(res);
@@ -165,6 +169,7 @@ export function StudioSection({ isDark }: StudioSectionProps) {
       if (prev) URL.revokeObjectURL(prev);
       return url;
     });
+    setUploadedFile(file);
     setUploadedName(file.name);
   };
 
@@ -186,6 +191,7 @@ export function StudioSection({ isDark }: StudioSectionProps) {
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
+    setUploadedFile(null);
     setUploadedName(null);
     setResult(null);
     setErrorMsg(null);

@@ -1,0 +1,54 @@
+
+from pathlib import Path
+import torch
+
+from architecture_inn import LosslessINNAutoencoder
+
+# Chemins
+ROOT = Path(__file__).resolve().parent
+CHECKPOINT = ROOT / "results" / "models" / "lossless_inn_train_subjects_epoch3_reproduced.pth"
+OUTPUT = ROOT / "frontend" / "public" / "models" / "inn_predictor.onnx"
+
+# Vérifier le checkpoint
+if not CHECKPOINT.exists():
+    raise FileNotFoundError(f"Checkpoint introuvable : {CHECKPOINT}")
+
+# Charger le modèle original sans modifier son architecture
+model = LosslessINNAutoencoder()
+checkpoint = torch.load(CHECKPOINT, map_location="cpu", weights_only=True)
+
+# Accepter un state_dict direct ou un checkpoint contenant le state_dict
+if isinstance(checkpoint, dict) and "state_dict" in checkpoint:
+    state_dict = checkpoint["state_dict"]
+elif isinstance(checkpoint, dict) and "model_state_dict" in checkpoint:
+    state_dict = checkpoint["model_state_dict"]
+else:
+    state_dict = checkpoint
+
+model.load_state_dict(state_dict, strict=True)
+model.eval()
+
+# Exporter uniquement le prédicteur INN
+predictor = model.coupling.predictor
+predictor.eval()
+
+dummy_input = torch.randn(1, 8, 32, 32)
+
+OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+
+torch.onnx.export(
+    predictor,
+    dummy_input,
+    str(OUTPUT),
+    input_names=["A"],
+    output_names=["prediction"],
+    opset_version=17,
+    dynamic_axes={
+        "A": {0: "batch"},
+        "prediction": {0: "batch"}
+    },
+    dynamo=False
+)
+
+print("Export terminé :", OUTPUT)
+
