@@ -12,6 +12,12 @@ import { BRAIN_ASSETS, StudioTab } from './data/projectData';
 import { StudioSection } from './components/StudioSection';
 import { ResultsSection } from './components/ResultsSection';
 import { EvaluationSection } from './components/EvaluationSection';
+import {
+  CompressionRunResult,
+  LiveBenchmarkRow,
+  runFairImageBenchmarks,
+  SessionHistoryItem,
+} from './utils/mriProcessing';
 
 const NAV_TABS: { id: StudioTab; label: string; icon: typeof Activity }[] = [
   { id: 'studio', label: 'Studio', icon: Activity },
@@ -23,6 +29,21 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<StudioTab>('studio');
   const [isDark, setIsDark] = useState<boolean>(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [sessionHistory, setSessionHistory] = useState<SessionHistoryItem[]>([]);
+  const [latestFileName, setLatestFileName] = useState<string | null>(null);
+  const [liveBenchmarks, setLiveBenchmarks] = useState<Record<
+    LiveBenchmarkRow['id'],
+    LiveBenchmarkRow
+  > | null>(null);
+
+  const handleStudioResult = (res: CompressionRunResult, fileName: string) => {
+    setLatestFileName(fileName);
+    runFairImageBenchmarks(res)
+      .then((benches) => setLiveBenchmarks(benches))
+      .catch(() => {
+        // keep previous benchmarks if browser API unavailable
+      });
+  };
 
   useEffect(() => {
     const root = document.documentElement;
@@ -102,8 +123,8 @@ export default function App() {
         </nav>
       </div>
 
-      {/* Bottom Controls */}
-      <div className="space-y-2.5 pt-4 border-t border-slate-200 dark:border-white/10">
+      {/* Bottom Theme Control */}
+      <div className="pt-4 border-t border-slate-200 dark:border-white/10">
         <button
           type="button"
           onClick={() => setIsDark((d) => !d)}
@@ -173,9 +194,29 @@ export default function App() {
       {/* Main Workspace */}
       <div className="relative z-10 flex-1 min-w-0 flex flex-col lg:pl-[268px]">
         <main className="flex-1 w-full max-w-[1140px] mx-auto px-4 sm:px-8 lg:px-10 py-8 lg:py-10">
-          {activeTab === 'studio' && <StudioSection isDark={isDark} />}
-          {activeTab === 'results' && <ResultsSection isDark={isDark} />}
-          {activeTab === 'evaluation' && <EvaluationSection isDark={isDark} />}
+          {activeTab === 'studio' && (
+            <StudioSection
+              isDark={isDark}
+              history={sessionHistory}
+              onHistoryChange={setSessionHistory}
+              onResultComputed={handleStudioResult}
+            />
+          )}
+          {activeTab === 'results' && (
+            <ResultsSection
+              isDark={isDark}
+              sessionHistory={sessionHistory}
+              latestFileName={latestFileName}
+              liveBenchmarks={liveBenchmarks}
+            />
+          )}
+          {activeTab === 'evaluation' && (
+            <EvaluationSection
+              isDark={isDark}
+              latestFileName={latestFileName}
+              liveBenchmarks={liveBenchmarks}
+            />
+          )}
         </main>
       </div>
     </div>
