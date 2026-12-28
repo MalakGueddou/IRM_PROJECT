@@ -19,15 +19,24 @@ import {
   LossEpochRow,
   ModelResultRow,
 } from '../data/projectData';
+import { LiveBenchmarkRow, SessionHistoryItem } from '../utils/mriProcessing';
 
 const LOSS_KEY = 'bmcs_loss_rows_v1';
 const RESULTS_KEY = 'bmcs_model_results_v1';
 
 interface ResultsSectionProps {
   isDark: boolean;
+  sessionHistory: SessionHistoryItem[];
+  latestFileName: string | null;
+  liveBenchmarks: Record<LiveBenchmarkRow['id'], LiveBenchmarkRow> | null;
 }
 
-export function ResultsSection({ isDark }: ResultsSectionProps) {
+export function ResultsSection({
+  isDark,
+  sessionHistory,
+  latestFileName,
+  liveBenchmarks,
+}: ResultsSectionProps) {
   const [lossRows, setLossRows] = useState<LossEpochRow[]>(() => {
     try {
       const saved = localStorage.getItem(LOSS_KEY);
@@ -63,6 +72,51 @@ export function ResultsSection({ isDark }: ResultsSectionProps) {
       // ignore
     }
   }, [modelRows]);
+
+  const liveSummary = useMemo(() => {
+    if (sessionHistory.length === 0) return null;
+    const count = sessionHistory.length;
+    const avgRaw = sessionHistory.reduce((s, i) => s + i.rawBytes, 0) / count;
+    const avgComp = sessionHistory.reduce((s, i) => s + i.compressedBytes, 0) / count;
+    const avgRed = sessionHistory.reduce((s, i) => s + i.reductionPct, 0) / count;
+    const avgRatio = avgComp > 0 ? avgRaw / avgComp : 1;
+    const avgMse = sessionHistory.reduce((s, i) => s + i.mse, 0) / count;
+    const maxDiff = Math.max(...sessionHistory.map((i) => i.maxDiff));
+    return { count, avgRaw, avgComp, avgRed, avgRatio, avgMse, maxDiff };
+  }, [sessionHistory]);
+
+  // Synchronise automatiquement les lignes INN & ZeroMask dès qu'une image est testée dans le Studio
+  useEffect(() => {
+    if (!liveSummary) return;
+    setModelRows((prev) =>
+      prev.map((row) => {
+        if (row.id === 'inn') {
+          return {
+            ...row,
+            imagesTested: String(liveSummary.count),
+            originalSize: `${Math.round(liveSummary.avgRaw).toLocaleString('fr-FR')} o`,
+            compressedSize: `${Math.round(liveSummary.avgComp).toLocaleString('fr-FR')} o`,
+            reductionPct: `${liveSummary.avgRed.toFixed(1)} %`,
+            ratio: `${liveSummary.avgRatio.toFixed(2)}:1`,
+            maxDiff: String(liveSummary.maxDiff),
+          };
+        }
+        if (row.id === 'zeromask' && liveBenchmarks?.['zeromask-eval']) {
+          const zm = liveBenchmarks['zeromask-eval'];
+          return {
+            ...row,
+            imagesTested: '1',
+            originalSize: `${zm.rawBytes.toLocaleString('fr-FR')} o`,
+            compressedSize: `${zm.compressedBytes.toLocaleString('fr-FR')} o`,
+            reductionPct: `${zm.reductionPct.toFixed(1)} %`,
+            ratio: `${zm.ratio.toFixed(2)}:1`,
+            maxDiff: String(zm.maxDiff),
+          };
+        }
+        return row;
+      })
+    );
+  }, [liveSummary, liveBenchmarks]);
 
   const updateLoss = (id: string, field: keyof LossEpochRow, value: string) => {
     setLossRows((prev) => prev.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
@@ -199,6 +253,41 @@ export function ResultsSection({ isDark }: ResultsSectionProps) {
           </button>
         </div>
       </header>
+
+      {/* Live summary directly from Studio uploads */}
+      {liveSummary && (
+        <section className="glass-panel rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <div className="text-[11px] font-mono uppercase tracking-wider text-teal-600 dark:text-teal-300">
+              Synchronisé automatiquement avec le Studio
+            </div>
+            <div className="text-sm font-medium text-slate-900 dark:text-white">
+              {liveSummary.count} image{liveSummary.count > 1 ? 's' : ''} testée{liveSummary.count > 1 ? 's' : ''}
+              {latestFileName ? ` · dernière : ${latestFileName}` : ''}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-6 font-mono text-xs tabular-nums">
+            <div>
+              <div className="text-slate-500 dark:text-slate-400">Réduction moy.</div>
+              <div className="text-sm font-semibold text-violet-700 dark:text-violet-300">
+                {liveSummary.avgRed.toFixed(1).replace('.', ',')} %
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500 dark:text-slate-400">Rapport moy.</div>
+              <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                {liveSummary.avgRatio.toFixed(2).replace('.', ',')}:1
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-500 dark:text-slate-400">MSE moy.</div>
+              <div className="text-sm font-semibold text-teal-700 dark:text-teal-300">
+                {liveSummary.avgMse === 0 ? '0,0000' : liveSummary.avgMse.toFixed(5)}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Loss Curves Card */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
