@@ -11,6 +11,7 @@ import {
   YAxis,
 } from 'recharts';
 import { DEFAULT_EVAL_ROWS, EVAL_CHECKLIST, EvalRow } from '../data/projectData';
+import { LiveBenchmarkRow } from '../utils/mriProcessing';
 
 const EVAL_KEY = 'bmcs_eval_rows_v1';
 const CHECKLIST_KEY = 'bmcs_eval_checklist_v1';
@@ -19,9 +20,15 @@ type ChartMetric = 'reductionPct' | 'psnrBrain' | 'psnrFull' | 'ssimBrain';
 
 interface EvaluationSectionProps {
   isDark: boolean;
+  latestFileName: string | null;
+  liveBenchmarks: Record<LiveBenchmarkRow['id'], LiveBenchmarkRow> | null;
 }
 
-export function EvaluationSection({ isDark }: EvaluationSectionProps) {
+export function EvaluationSection({
+  isDark,
+  latestFileName,
+  liveBenchmarks,
+}: EvaluationSectionProps) {
   const [rows, setRows] = useState<EvalRow[]>(() => {
     try {
       const saved = localStorage.getItem(EVAL_KEY);
@@ -59,6 +66,35 @@ export function EvaluationSection({ isDark }: EvaluationSectionProps) {
       // ignore
     }
   }, [checkedMap]);
+
+  // Synchronise automatiquement le tableau comparatif (même base float32) dès qu'une image est analysée
+  useEffect(() => {
+    if (!liveBenchmarks) return;
+    const fmtPsnr = (v: number) => (!Number.isFinite(v) ? '∞' : v.toFixed(2));
+    setRows((prev) =>
+      prev.map((row) => {
+        const entry =
+          row.id === 'inn-eval'
+            ? liveBenchmarks['inn-eval']
+            : row.id === 'zip-eval'
+              ? liveBenchmarks['zip-eval']
+              : row.id === 'jpeg-eval'
+                ? liveBenchmarks['jpeg-eval']
+                : null;
+        if (!entry) return row;
+        return {
+          ...row,
+          reductionPct: entry.reductionPct.toFixed(1),
+          ratio: entry.ratio.toFixed(2),
+          psnrFull: fmtPsnr(entry.psnrFull),
+          psnrBrain: fmtPsnr(entry.psnrBrain),
+          ssimFull: entry.ssimFull.toFixed(4),
+          ssimBrain: entry.ssimBrain.toFixed(4),
+          maxDiff: String(entry.maxDiff),
+        };
+      })
+    );
+  }, [liveBenchmarks]);
 
   const updateRow = (id: string, field: keyof EvalRow, value: string) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
@@ -181,9 +217,16 @@ export function EvaluationSection({ isDark }: EvaluationSectionProps) {
 
       {/* Evaluation Matrix */}
       <section className="glass-panel rounded-2xl p-6 space-y-4">
-        <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-          Tableau d’évaluation (éditable)
-        </h2>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+            Tableau d’évaluation (éditable)
+          </h2>
+          {latestFileName && liveBenchmarks && (
+            <span className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
+              Synchronisé : {latestFileName} · base float32 ({liveBenchmarks['inn-eval'].rawBytes.toLocaleString('fr-FR')} o)
+            </span>
+          )}
+        </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left border-collapse min-w-[820px]">
