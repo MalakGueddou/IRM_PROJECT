@@ -421,6 +421,94 @@ export async function runMriCompressionPipeline(
   };
 }
 
+interface RemoteCompressResponse {
+  size: number;
+  originalU8: number[];
+  reconstructedU8: number[];
+  compressedPayloadB64: string;
+  rawBytes: number;
+  compressedBytes: number;
+  maxDiff: number;
+  meanDiff: number;
+  psnrFull: number | null;
+  psnrBrain: number | null;
+  ssimFull: number;
+  ssimBrain: number;
+  brainPixelRatio: number;
+  encodeMs: number;
+  decodeMs: number;
+}
+
+export async function runRemoteApiCompression(
+  file: File,
+  apiUrl: string,
+  brainThreshold = 0.05
+): Promise<CompressionRunResult> {
+  const endpoint = `${apiUrl.replace(/\/+$/, '')}/compress`;
+  const form = new FormData();
+  form.append('file', file);
+
+  const response = await fetch(endpoint, { method: 'POST', body: form });
+  if (!response.ok) {
+    let detail = `Erreur API (${response.status})`;
+    try {
+      const errBody = (await response.json()) as { detail?: string };
+      if (errBody.detail) detail = errBody.detail;
+    } catch {
+      // ignore parse errors
+    }
+    throw new Error(detail);
+  }
+
+  const data = (await response.json()) as RemoteCompressResponse;
+  const originalU8 = new Uint8Array(data.originalU8);
+  const reconstructedU8 = new Uint8Array(data.reconstructedU8);
+  const originalNorm = new Float32Array(originalU8.length);
+  const reconstructedNorm = new Float32Array(reconstructedU8.length);
+  const brainMask = new Uint8Array(originalU8.length);
+
+  for (let i = 0; i < originalU8.length; i++) {
+    originalNorm[i] = originalU8[i] / 255;
+    reconstructedNorm[i] = reconstructedU8[i] / 255;
+    if (originalNorm[i] > brainThreshold) brainMask[i] = 1;
+  }
+
+  const compressedPayload = base64ToUint8(data.compressedPayloadB64);
+  const rawBytes = data.rawBytes || originalU8.length;
+  const compressedBytes = data.compressedBytes || compressedPayload.byteLength;
+  const reductionPct = rawBytes > 0 ? ((rawBytes - compressedBytes) / rawBytes) * 100 : 0;
+  const ratio = compressedBytes > 0 ? rawBytes / compressedBytes : 1;
+
+  return {
+    codec: 'inn-xor',
+    size: data.size,
+    originalU8,
+    originalNorm,
+    reconstructedU8,
+    reconstructedNorm,
+    brainMask,
+    brainThreshold,
+    rawBytes,
+    compressedBytes,
+    compressedPayload,
+    reductionPct,
+    ratio,
+    maxDiff: data.maxDiff,
+    meanDiff: data.meanDiff,
+    isLossless: data.maxDiff === 0,
+    psnrFull: data.psnrFull === null ? Infinity : data.psnrFull,
+    psnrBrain: data.psnrBrain === null ? Infinity : data.psnrBrain,
+    ssimFull: data.ssimFull,
+    ssimBrain: data.ssimBrain,
+    brainPixelRatio: data.brainPixelRatio,
+    zeroRatioB: 0,
+    encodeMs: data.encodeMs,
+    decodeMs: data.decodeMs,
+    encodedPreviewHex: bytesToHexPreview(compressedPayload, 14),
+    histogram: buildHistogram(originalU8, 32),
+  };
+}
+
 export function renderArrayToCanvas(
   canvas: HTMLCanvasElement,
   data: Float32Array | Uint8Array,
@@ -571,84 +659,176 @@ export function downloadBinaryPayload(bytes: Uint8Array, filename: string) {
   URL.revokeObjectURL(url);
 }
 
-
-interface RemoteCompressResponse {
-  size: number;
-  originalU8: number[];
-  reconstructedU8: number[];
-  compressedPayloadB64: string;
+export interface SessionHistoryItem {
+  id: string;
+  fileName: string;
   rawBytes: number;
   compressedBytes: number;
+  savedBytes: number;
+  reductionPct: number;
+  ratio: number;
+  bpp: number;
+  mse: number;
   maxDiff: number;
-  meanDiff: number;
-  psnrFull: number | null;
-  psnrBrain: number | null;
-  ssimFull: number;
+  psnrBrain: number;
   ssimBrain: number;
-  brainPixelRatio: number;
-  encodeMs: number;
-  decodeMs: number;
+  totalMs: number;
+  timestamp: string;
 }
 
-export async function runRemoteApiCompression(
-  file: File,
-  apiUrl: string,
-  brainThreshold = 0.05
-): Promise<CompressionRunResult> {
-  const endpoint = `${apiUrl.replace(/\/+$/, '')}/compress`;
-  const form = new FormData();
-  form.append('file', file);
-  const response = await fetch(endpoint, { method: 'POST', body: form });
-  if (!response.ok) {
-    let detail = `Erreur API (${response.status})`;
-    try {
-      const errBody = (await response.json()) as { detail?: string };
-      if (errBody.detail) detail = errBody.detail;
-    } catch {}
-    throw new Error(detail);
+export function computeMse(a: Float32Array, b: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) {
+    const d = a[i] - b[i];
+    sum += d * d;
   }
-  const data = (await response.json()) as RemoteCompressResponse;
-  const originalU8 = new Uint8Array(data.originalU8);
-  const reconstructedU8 = new Uint8Array(data.reconstructedU8);
-  const originalNorm = new Float32Array(originalU8.length);
-  const reconstructedNorm = new Float32Array(reconstructedU8.length);
-  const brainMask = new Uint8Array(originalU8.length);
-  for (let i = 0; i < originalU8.length; i++) {
-    originalNorm[i] = originalU8[i] / 255;
-    reconstructedNorm[i] = reconstructedU8[i] / 255;
-    if (originalNorm[i] > brainThreshold) brainMask[i] = 1;
+  return a.length > 0 ? sum / a.length : 0;
+}
+
+export interface LiveBenchmarkRow {
+  id: 'inn-eval' | 'zeromask-eval' | 'zip-eval' | 'jpeg-eval';
+  compressedBytes: number;
+  rawBytes: number;
+  reductionPct: number;
+  ratio: number;
+  psnrFull: number;
+  psnrBrain: number;
+  ssimFull: number;
+  ssimBrain: number;
+  maxDiff: number;
+}
+
+export async function runFairImageBenchmarks(
+  innResult: CompressionRunResult
+): Promise<Record<LiveBenchmarkRow['id'], LiveBenchmarkRow>> {
+  const { size, originalU8, originalNorm, brainMask } = innResult;
+  const rawFloatBytes = size * size * 4;
+  const rawFloatView = new Uint8Array(
+    originalNorm.buffer,
+    originalNorm.byteOffset,
+    originalNorm.byteLength
+  );
+
+  // 1. Real ZIP (deflate) on exact float32 tensor bytes (same baseline as IRM-INN-ZIP-v1)
+  const zipCompressed = await deflateBytes(rawFloatView);
+  const zipBytes = zipCompressed.byteLength;
+
+  // 2. Real lossless ZeroMask (1-bit mask + non-zero float32 values) + deflate
+  const maskByteLen = Math.ceil(originalNorm.length / 8);
+  const zeroMaskBits = new Uint8Array(maskByteLen);
+  const nonZeroIndices: number[] = [];
+  for (let i = 0; i < originalNorm.length; i++) {
+    if (originalNorm[i] !== 0) {
+      zeroMaskBits[i >> 3] |= 1 << (i & 7);
+      nonZeroIndices.push(i);
+    }
   }
-  const compressedPayload = base64ToUint8(data.compressedPayloadB64);
-  const rawBytes = data.rawBytes || originalU8.length;
-  const compressedBytes = data.compressedBytes || compressedPayload.byteLength;
-  const reductionPct = rawBytes > 0 ? ((rawBytes - compressedBytes) / rawBytes) * 100 : 0;
-  const ratio = compressedBytes > 0 ? rawBytes / compressedBytes : 1;
-  return {
-    codec: 'inn-xor',
-    size: data.size,
-    originalU8,
-    originalNorm,
-    reconstructedU8,
-    reconstructedNorm,
-    brainMask,
-    brainThreshold,
-    rawBytes,
+  const sparseFloat = new Float32Array(nonZeroIndices.length);
+  for (let k = 0; k < nonZeroIndices.length; k++) {
+    sparseFloat[k] = originalNorm[nonZeroIndices[k]];
+  }
+  const sparseBytes = new Uint8Array(
+    sparseFloat.buffer,
+    sparseFloat.byteOffset,
+    sparseFloat.byteLength
+  );
+  const zmPayload = new Uint8Array(maskByteLen + sparseBytes.byteLength);
+  zmPayload.set(zeroMaskBits, 0);
+  zmPayload.set(sparseBytes, maskByteLen);
+  const zmCompressed = await deflateBytes(zmPayload);
+  const zmBytes = zmCompressed.byteLength;
+
+  // 3. Real JPEG (quality 85) via browser canvas
+  const canvas = document.createElement('canvas');
+  renderArrayToCanvas(canvas, originalU8, size);
+  const jpegUrl = canvas.toDataURL('image/jpeg', 0.85);
+  const jpegB64 = jpegUrl.split(',')[1] ?? '';
+  const jpegPayload = base64ToUint8(jpegB64);
+  const jpegBytes = jpegPayload.byteLength;
+
+  const jImg = await loadImage(jpegUrl);
+  const jCanvas = document.createElement('canvas');
+  jCanvas.width = size;
+  jCanvas.height = size;
+  const jCtx = jCanvas.getContext('2d', { willReadFrequently: true });
+  const jpegNorm = new Float32Array(originalNorm.length);
+  let jpegMaxDiff = 0;
+  if (jCtx) {
+    jCtx.drawImage(jImg, 0, 0, size, size);
+    const jRgba = jCtx.getImageData(0, 0, size, size).data;
+    for (let i = 0; i < originalU8.length; i++) {
+      const g = Math.round(
+        0.299 * jRgba[i * 4] + 0.587 * jRgba[i * 4 + 1] + 0.114 * jRgba[i * 4 + 2]
+      );
+      jpegNorm[i] = g / 255;
+      const d = Math.abs(originalU8[i] - g);
+      if (d > jpegMaxDiff) jpegMaxDiff = d;
+    }
+  }
+
+  const makeRow = (
+    id: LiveBenchmarkRow['id'],
+    compressedBytes: number,
+    rawBytes: number,
+    psnrFull: number,
+    psnrBrain: number,
+    ssimFull: number,
+    ssimBrain: number,
+    maxDiff: number
+  ): LiveBenchmarkRow => ({
+    id,
     compressedBytes,
-    compressedPayload,
-    reductionPct,
-    ratio,
-    maxDiff: data.maxDiff,
-    meanDiff: data.meanDiff,
-    isLossless: data.maxDiff === 0,
-    psnrFull: data.psnrFull === null ? Infinity : data.psnrFull,
-    psnrBrain: data.psnrBrain === null ? Infinity : data.psnrBrain,
-    ssimFull: data.ssimFull,
-    ssimBrain: data.ssimBrain,
-    brainPixelRatio: data.brainPixelRatio,
-    zeroRatioB: 0,
-    encodeMs: data.encodeMs,
-    decodeMs: data.decodeMs,
-    encodedPreviewHex: bytesToHexPreview(compressedPayload, 14),
-    histogram: buildHistogram(originalU8, 32),
+    rawBytes,
+    reductionPct: rawBytes > 0 ? ((rawBytes - compressedBytes) / rawBytes) * 100 : 0,
+    ratio: compressedBytes > 0 ? rawBytes / compressedBytes : 1,
+    psnrFull,
+    psnrBrain,
+    ssimFull,
+    ssimBrain,
+    maxDiff,
+  });
+
+  return {
+    'inn-eval': makeRow(
+      'inn-eval',
+      innResult.compressedBytes,
+      innResult.rawBytes,
+      innResult.psnrFull,
+      innResult.psnrBrain,
+      innResult.ssimFull,
+      innResult.ssimBrain,
+      innResult.maxDiff
+    ),
+    'zeromask-eval': makeRow(
+      'zeromask-eval',
+      zmBytes,
+      rawFloatBytes,
+      Infinity,
+      Infinity,
+      1,
+      1,
+      0
+    ),
+    'zip-eval': makeRow(
+      'zip-eval',
+      zipBytes,
+      rawFloatBytes,
+      Infinity,
+      Infinity,
+      1,
+      1,
+      0
+    ),
+    'jpeg-eval': makeRow(
+      'jpeg-eval',
+      jpegBytes,
+      rawFloatBytes,
+      computePsnr(originalNorm, jpegNorm),
+      computePsnr(originalNorm, jpegNorm, brainMask),
+      computeSsim(originalNorm, jpegNorm, size),
+      computeSsim(originalNorm, jpegNorm, size, brainMask),
+      jpegMaxDiff
+    ),
   };
 }
+
