@@ -25,47 +25,31 @@ import {
 import { BRAIN_ASSETS } from '../data/projectData';
 import {
   CompressionRunResult,
+  computeMse,
   downloadBinaryPayload,
   downloadReconstructedPng,
   renderArrayToCanvas,
   renderDiffHeatmapToCanvas,
   runMriCompressionPipeline,
   runRemoteApiCompression,
+  SessionHistoryItem,
 } from '../utils/mriProcessing';
-
-interface SessionHistoryItem {
-  id: string;
-  fileName: string;
-  rawBytes: number;
-  compressedBytes: number;
-  savedBytes: number;
-  reductionPct: number;
-  ratio: number;
-  bpp: number;
-  mse: number;
-  maxDiff: number;
-  psnrBrain: number;
-  ssimBrain: number;
-  totalMs: number;
-  timestamp: string;
-}
 
 interface StudioSectionProps {
   isDark: boolean;
-}
-
-function computeMse(a: Float32Array, b: Float32Array): number {
-  let sum = 0;
-  for (let i = 0; i < a.length; i++) {
-    const d = a[i] - b[i];
-    sum += d * d;
-  }
-  return a.length > 0 ? sum / a.length : 0;
+  history: SessionHistoryItem[];
+  onHistoryChange: (items: SessionHistoryItem[]) => void;
+  onResultComputed: (result: CompressionRunResult, fileName: string) => void;
 }
 
 const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.trim() || '';
 
-export function StudioSection({ isDark }: StudioSectionProps) {
+export function StudioSection({
+  isDark,
+  history,
+  onHistoryChange,
+  onResultComputed,
+}: StudioSectionProps) {
   const [uploadedUrl, setUploadedUrl] = useState<string | null>(null);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [uploadedName, setUploadedName] = useState<string | null>(null);
@@ -75,15 +59,21 @@ export function StudioSection({ isDark }: StudioSectionProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showBrainContour, setShowBrainContour] = useState<boolean>(false);
   const [copiedHex, setCopiedHex] = useState<boolean>(false);
-  const [history, setHistory] = useState<SessionHistoryItem[]>([]);
 
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const reconCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const diffCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const historyRef = useRef<SessionHistoryItem[]>(history);
+  historyRef.current = history;
+  const onHistoryChangeRef = useRef(onHistoryChange);
+  onHistoryChangeRef.current = onHistoryChange;
+  const onResultComputedRef = useRef(onResultComputed);
+  onResultComputedRef.current = onResultComputed;
+
   useEffect(() => {
-    if (!uploadedUrl) {
+    if (!uploadedUrl || !uploadedFile) {
       setResult(null);
       return;
     }
@@ -91,11 +81,17 @@ export function StudioSection({ isDark }: StudioSectionProps) {
     setIsRunning(true);
     setErrorMsg(null);
 
-    (CONFIGURED_API_URL && uploadedFile ? runRemoteApiCompression(uploadedFile, CONFIGURED_API_URL, 0.05) : runMriCompressionPipeline(uploadedUrl, 'inn-xor', 90, 0.05))
+    const runPromise = CONFIGURED_API_URL
+      ? runRemoteApiCompression(uploadedFile, CONFIGURED_API_URL, 0.05)
+      : runMriCompressionPipeline(uploadedUrl, 'inn-xor', 90, 0.05);
+
+    runPromise
       .then((res) => {
         if (!active) return;
+        const resolvedName = uploadedName || 'image_irm.png';
         setResult(res);
         setShowBrainContour(false);
+        onResultComputedRef.current(res, resolvedName);
         const mse = computeMse(res.originalNorm, res.reconstructedNorm);
         const now = new Date();
         const timeStr = now.toLocaleTimeString('fr-FR', {
@@ -103,25 +99,23 @@ export function StudioSection({ isDark }: StudioSectionProps) {
           minute: '2-digit',
           second: '2-digit',
         });
-        setHistory((prev) => [
-          {
-            id: `${now.getTime()}-${Math.random().toString(36).slice(2, 6)}`,
-            fileName: uploadedName || 'image_irm.png',
-            rawBytes: res.rawBytes,
-            compressedBytes: res.compressedBytes,
-            savedBytes: res.rawBytes - res.compressedBytes,
-            reductionPct: res.reductionPct,
-            ratio: res.ratio,
-            bpp: (res.compressedBytes * 8) / (res.size * res.size),
-            mse,
-            maxDiff: res.maxDiff,
-            psnrBrain: res.psnrBrain,
-            ssimBrain: res.ssimBrain,
-            totalMs: res.encodeMs + res.decodeMs,
-            timestamp: timeStr,
-          },
-          ...prev.slice(0, 7),
-        ]);
+        const nextItem: SessionHistoryItem = {
+          id: `${now.getTime()}-${Math.random().toString(36).slice(2, 6)}`,
+          fileName: resolvedName,
+          rawBytes: res.rawBytes,
+          compressedBytes: res.compressedBytes,
+          savedBytes: res.rawBytes - res.compressedBytes,
+          reductionPct: res.reductionPct,
+          ratio: res.ratio,
+          bpp: (res.compressedBytes * 8) / (res.size * res.size),
+          mse,
+          maxDiff: res.maxDiff,
+          psnrBrain: res.psnrBrain,
+          ssimBrain: res.ssimBrain,
+          totalMs: res.encodeMs + res.decodeMs,
+          timestamp: timeStr,
+        };
+        onHistoryChangeRef.current([nextItem, ...historyRef.current.slice(0, 7)]);
       })
       .catch((err) => {
         if (active) {
@@ -135,7 +129,7 @@ export function StudioSection({ isDark }: StudioSectionProps) {
     return () => {
       active = false;
     };
-  }, [uploadedUrl, uploadedName]);
+  }, [uploadedUrl, uploadedFile, uploadedName]);
 
   useEffect(() => {
     if (!result || !uploadedUrl) return;
@@ -160,13 +154,18 @@ export function StudioSection({ isDark }: StudioSectionProps) {
   }, [result, uploadedUrl, showBrainContour]);
 
   const acceptFile = (file: File) => {
-    if (!file.type.startsWith('image/')) {
+    const isNpy = file.name.toLowerCase().endsWith('.npy');
+    if (isNpy && !CONFIGURED_API_URL) {
+      setErrorMsg('Les fichiers .npy nécessitent l’API Python (VITE_API_URL). Importez une image PNG, JPG ou WebP.');
+      return;
+    }
+    if (!isNpy && !file.type.startsWith('image/')) {
       setErrorMsg('Veuillez importer une image PNG, JPG ou WebP.');
       return;
     }
-    const url = URL.createObjectURL(file);
+    const url = isNpy ? 'npy-remote' : URL.createObjectURL(file);
     setUploadedUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
+      if (prev && prev !== 'npy-remote') URL.revokeObjectURL(prev);
       return url;
     });
     setUploadedFile(file);
@@ -188,7 +187,7 @@ export function StudioSection({ isDark }: StudioSectionProps) {
 
   const clearImage = () => {
     setUploadedUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
+      if (prev && prev !== 'npy-remote') URL.revokeObjectURL(prev);
       return null;
     });
     setUploadedFile(null);
@@ -374,23 +373,39 @@ export function StudioSection({ isDark }: StudioSectionProps) {
                     ou cliquez pour parcourir
                   </div>
                   <div className="text-[11px] font-mono text-slate-400 dark:text-slate-500 pt-1">
-                    PNG · JPG · WebP
+                    {CONFIGURED_API_URL ? 'PNG · JPG · WebP · NPY' : 'PNG · JPG · WebP'}
                   </div>
                 </div>
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/png,image/jpeg,image/webp"
+                  accept={
+                    CONFIGURED_API_URL
+                      ? 'image/png,image/jpeg,image/webp,.npy'
+                      : 'image/png,image/jpeg,image/webp'
+                  }
                   onChange={handleFileChange}
                   className="sr-only"
                 />
               </div>
             ) : (
-              <div className="aspect-square max-w-[260px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15">
-                <canvas
-                  ref={origCanvasRef}
-                  className="w-full h-full object-contain [image-rendering:pixelated]"
-                />
+              <div className="aspect-square max-w-[260px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15 flex items-center justify-center">
+                {result ? (
+                  <canvas
+                    ref={origCanvasRef}
+                    className="w-full h-full object-contain [image-rendering:pixelated]"
+                  />
+                ) : uploadedUrl !== 'npy-remote' ? (
+                  <img
+                    src={uploadedUrl}
+                    alt={uploadedName || 'Aperçu image IRM'}
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <span className="text-xs font-mono text-slate-400 px-4 text-center">
+                    {isRunning ? 'Chargement .npy…' : 'Aperçu indisponible'}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -440,11 +455,17 @@ export function StudioSection({ isDark }: StudioSectionProps) {
             </div>
 
             {uploadedUrl ? (
-              <div className="aspect-square max-w-[260px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15">
-                <canvas
-                  ref={reconCanvasRef}
-                  className="w-full h-full object-contain [image-rendering:pixelated]"
-                />
+              <div className="aspect-square max-w-[260px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15 flex items-center justify-center">
+                {result ? (
+                  <canvas
+                    ref={reconCanvasRef}
+                    className="w-full h-full object-contain [image-rendering:pixelated]"
+                  />
+                ) : (
+                  <span className="text-xs text-slate-400 px-4 text-center">
+                    {isRunning ? 'Compression en cours…' : 'Réponse API indisponible'}
+                  </span>
+                )}
               </div>
             ) : (
               <div className="aspect-square max-w-[290px] mx-auto rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#060712]/45 flex items-center justify-center p-6 text-center">
@@ -738,7 +759,7 @@ export function StudioSection({ isDark }: StudioSectionProps) {
             </div>
             <button
               type="button"
-              onClick={() => setHistory([])}
+              onClick={() => onHistoryChange([])}
               className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 hover:text-rose-500 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
