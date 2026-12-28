@@ -112,18 +112,6 @@ export default function App() {
           <span>{isDark ? 'Mode clair' : 'Mode sombre'}</span>
           {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setExportOpen(true);
-            setMobileMenuOpen(false);
-          }}
-          className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-xl bg-violet-600 text-white hover:bg-violet-500 transition-colors cursor-pointer whitespace-nowrap shadow-[0_8px_20px_-8px_rgba(124,58,237,0.7)]"
-        >
-          <Download className="w-3.5 h-3.5" />
-          Exporter app.py
-        </button>
       </div>
     </div>
   );
