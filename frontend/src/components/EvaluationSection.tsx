@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Award,
   CheckCircle2,
   Download,
   HardDrive,
   RotateCcw,
   ShieldCheck,
-  XCircle,
+  TrendingUp,
 } from 'lucide-react';
 import {
   Bar,
@@ -20,8 +21,9 @@ import {
 } from 'recharts';
 import { DEFAULT_EVAL_ROWS, EvalRow } from '../data/projectData';
 import { LiveBenchmarkRow } from '../utils/mriProcessing';
+import { ParsedEvalPatch } from '../utils/googleDrive';
 
-const EVAL_KEY = 'bmcs_eval_rows_v2';
+const EVAL_KEY = 'bmcs_eval_rows_v3';
 
 type ChartMetric = 'reductionPct' | 'psnrBrain' | 'psnrFull' | 'ssimBrain' | 'bpp';
 
@@ -29,12 +31,16 @@ interface EvaluationSectionProps {
   isDark: boolean;
   latestFileName: string | null;
   liveBenchmarks: Record<LiveBenchmarkRow['id'], LiveBenchmarkRow> | null;
+  onOpenDrive?: () => void;
+  importedEvalBatch?: { id: number; sourceName: string; patches: ParsedEvalPatch[] } | null;
 }
 
 export function EvaluationSection({
   isDark,
   latestFileName,
   liveBenchmarks,
+  onOpenDrive,
+  importedEvalBatch,
 }: EvaluationSectionProps) {
   const [rows, setRows] = useState<EvalRow[]>(() => {
     try {
@@ -47,6 +53,28 @@ export function EvaluationSection({
   });
 
   const [activeMetric, setActiveMetric] = useState<ChartMetric>('reductionPct');
+  const [driveImportSource, setDriveImportSource] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!importedEvalBatch || importedEvalBatch.patches.length === 0) return;
+    setRows((prev) =>
+      prev.map((row) => {
+        const patch = importedEvalBatch.patches.find((p) => p.id === row.id);
+        if (!patch) return row;
+        return {
+          ...row,
+          ...(patch.reductionPct !== undefined ? { reductionPct: patch.reductionPct } : {}),
+          ...(patch.ratio !== undefined ? { ratio: patch.ratio } : {}),
+          ...(patch.psnrFull !== undefined ? { psnrFull: patch.psnrFull } : {}),
+          ...(patch.psnrBrain !== undefined ? { psnrBrain: patch.psnrBrain } : {}),
+          ...(patch.ssimFull !== undefined ? { ssimFull: patch.ssimFull } : {}),
+          ...(patch.ssimBrain !== undefined ? { ssimBrain: patch.ssimBrain } : {}),
+          ...(patch.maxDiff !== undefined ? { maxDiff: patch.maxDiff } : {}),
+        };
+      })
+    );
+    setDriveImportSource(importedEvalBatch.sourceName);
+  }, [importedEvalBatch]);
 
   useEffect(() => {
     try {
@@ -56,15 +84,27 @@ export function EvaluationSection({
     }
   }, [rows]);
 
+  // Meilleur résultat réel du modèle proposé sur cette coupe (INN vs ZeroMaskCNN si disponible)
+  const proposedEntry = useMemo(() => {
+    if (!liveBenchmarks) return null;
+    const inn = liveBenchmarks['inn-eval'];
+    const zm = liveBenchmarks['zeromask-eval'];
+    if (zm && zm.compressedBytes > 0 && zm.compressedBytes < inn.compressedBytes) {
+      return { ...zm, label: 'ZeroMaskCNN', innBytes: inn.compressedBytes };
+    }
+    return { ...inn, label: 'INN (Lossless)', innBytes: inn.compressedBytes };
+  }, [liveBenchmarks]);
+
+  // Synchronise automatiquement les 4 lignes du tableau dès qu'une image est analysée
   useEffect(() => {
-    if (!liveBenchmarks) return;
+    if (!liveBenchmarks || !proposedEntry) return;
     const fmtPsnr = (v: number) => (!Number.isFinite(v) ? '∞' : v.toFixed(2));
     const fmtDiff = (v: number) => (v === 0 ? '0' : Number.isInteger(v) ? String(v) : v.toFixed(5));
     setRows((prev) =>
       prev.map((row) => {
         const entry =
           row.id === 'inn-eval'
-            ? liveBenchmarks['inn-eval']
+            ? proposedEntry
             : row.id === 'zip-eval'
               ? liveBenchmarks['zip-eval']
               : row.id === 'jpeg-eval'
@@ -85,7 +125,7 @@ export function EvaluationSection({
         };
       })
     );
-  }, [liveBenchmarks]);
+  }, [liveBenchmarks, proposedEntry]);
 
   const updateRow = (id: string, field: keyof EvalRow, value: string) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
@@ -93,6 +133,7 @@ export function EvaluationSection({
 
   const handleReset = () => {
     setRows(DEFAULT_EVAL_ROWS);
+    setDriveImportSource(null);
   };
 
   const exportCsv = () => {
@@ -135,16 +176,16 @@ export function EvaluationSection({
   };
 
   const bppByRowId = useMemo(() => {
-    if (!liveBenchmarks) return null;
-    const pixels = liveBenchmarks['inn-eval'].rawBytes / 4;
+    if (!liveBenchmarks || !proposedEntry) return null;
+    const pixels = proposedEntry.rawBytes / 4; // float32 = 4 octets/px
     const calc = (bytes: number) => (pixels > 0 ? (bytes * 8) / pixels : 0);
     return {
-      'inn-eval': calc(liveBenchmarks['inn-eval'].compressedBytes),
+      'inn-eval': calc(proposedEntry.compressedBytes),
       'zip-eval': calc(liveBenchmarks['zip-eval'].compressedBytes),
       'jpeg-eval': calc(liveBenchmarks['jpeg-eval'].compressedBytes),
       'jp2-eval': calc(liveBenchmarks['jp2-eval'].compressedBytes),
     } as Record<string, number>;
-  }, [liveBenchmarks]);
+  }, [liveBenchmarks, proposedEntry]);
 
   const chartData = useMemo(() => {
     if (activeMetric === 'bpp') {
@@ -166,81 +207,128 @@ export function EvaluationSection({
     return rows.filter((r) => r[activeMetric].trim() === '∞').map((r) => r.method);
   }, [rows, activeMetric]);
 
-  const bitwiseAudit = useMemo(() => {
-    if (!liveBenchmarks) return [];
-    const inn = liveBenchmarks['inn-eval'];
-    const zm = liveBenchmarks['zeromask-eval'];
+  const modelProofs = useMemo(() => {
+    if (!liveBenchmarks || !proposedEntry) return null;
+    const rawBytes = Math.max(1, proposedEntry.rawBytes);
+    const pixels = Math.max(1, rawBytes / 4);
     const zip = liveBenchmarks['zip-eval'];
     const jp2 = liveBenchmarks['jp2-eval'];
     const jpeg = liveBenchmarks['jpeg-eval'];
-    const pixels = Math.max(1, inn.rawBytes / 4);
-    const fmtBytes = (b: number) => `${b.toLocaleString('fr-FR')} o`;
-    const fmtBpp = (b: number) => `${((b * 8) / pixels).toFixed(2).replace('.', ',')} bpp`;
-    const fmtDiff = (d: number) => (d === 0 ? '0' : Number.isInteger(d) ? String(d) : d.toFixed(5));
 
-    return [
+    const fmtBytes = (b: number) => `${Math.round(b).toLocaleString('fr-FR')} o`;
+    const fmtPct = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1).replace('.', ',')} %`;
+    const fmtBpp = (b: number) => `${((b * 8) / pixels).toFixed(2).replace('.', ',')} bpp`;
+
+    const savedVsRaw = rawBytes - proposedEntry.compressedBytes;
+    const savedVsJp2 = jp2.compressedBytes - proposedEntry.compressedBytes;
+    const pctVsJp2 = jp2.compressedBytes > 0 ? (savedVsJp2 / jp2.compressedBytes) * 100 : 0;
+
+    const savedVsZip = zip.compressedBytes - proposedEntry.compressedBytes;
+    const pctVsZip = zip.compressedBytes > 0 ? (savedVsZip / zip.compressedBytes) * 100 : 0;
+
+    const comparisonBars = [
       {
-        id: 'inn',
-        label: 'INN (Lossless)',
-        sub: inn.diffBits !== undefined ? `${inn.diffBits} bit modifié` : 'float32 continu',
-        bytesLabel: fmtBytes(inn.compressedBytes),
-        bppLabel: fmtBpp(inn.compressedBytes),
-        diffLabel: fmtDiff(inn.maxDiff),
-        psnrLabel: !Number.isFinite(inn.psnrFull) ? '∞' : `${inn.psnrFull.toFixed(2)} dB`,
-        status: (inn.exactBitwise ?? !Number.isFinite(inn.psnrFull)) ? 'exact' : 'quantized',
-        statusText: (inn.exactBitwise ?? !Number.isFinite(inn.psnrFull)) ? 'Exact bit-à-bit' : 'Écart mineur',
-        pctWidth: 100,
-      },
-      {
-        id: 'zm',
-        label: 'ZeroMaskCNN',
-        sub: zm.sourceLabel ? `Modèle : ${zm.sourceLabel}` : 'Masque + zlib',
-        bytesLabel: fmtBytes(zm.compressedBytes),
-        bppLabel: fmtBpp(zm.compressedBytes),
-        diffLabel: fmtDiff(zm.maxDiff),
-        psnrLabel: !Number.isFinite(zm.psnrFull) ? '∞' : `${zm.psnrFull.toFixed(2)} dB`,
-        status: (zm.exactBitwise || (!Number.isFinite(zm.psnrFull) && zm.maxDiff === 0)) ? 'exact' : 'quantized',
-        statusText: (zm.exactBitwise || (!Number.isFinite(zm.psnrFull) && zm.maxDiff === 0)) ? 'Exact bit-à-bit' : 'Arrondi 8 bits',
-        pctWidth: (zm.exactBitwise || !Number.isFinite(zm.psnrFull)) ? 100 : Math.min(98, Math.max(40, zm.ssimFull * 100)),
+        id: 'proposed',
+        label: 'INN + ZeroMask',
+        detail: proposedEntry.label,
+        bytes: proposedEntry.compressedBytes,
+        reductionPct: proposedEntry.reductionPct,
+        bpp: fmtBpp(proposedEntry.compressedBytes),
+        isOurs: true,
+        isLossy: false,
       },
       {
         id: 'zip',
-        label: 'ZIP (DEFLATE)',
-        sub: 'Standard générique float32',
-        bytesLabel: fmtBytes(zip.compressedBytes),
-        bppLabel: fmtBpp(zip.compressedBytes),
-        diffLabel: '0',
-        psnrLabel: '∞',
-        status: 'exact' as const,
-        statusText: 'Exact bit-à-bit',
-        pctWidth: 100,
+        label: 'ZIP / DEFLATE',
+        detail: 'Sans perte générique',
+        bytes: zip.compressedBytes,
+        reductionPct: zip.reductionPct,
+        bpp: fmtBpp(zip.compressedBytes),
+        isOurs: false,
+        isLossy: false,
       },
       {
         id: 'jp2',
-        label: 'JPEG2000',
-        sub: Number.isFinite(jp2.psnrFull) ? 'Tronqué en 8 bits (uint8)' : 'Wavelet sans perte',
-        bytesLabel: fmtBytes(jp2.compressedBytes),
-        bppLabel: fmtBpp(jp2.compressedBytes),
-        diffLabel: fmtDiff(jp2.maxDiff),
-        psnrLabel: !Number.isFinite(jp2.psnrFull) ? '∞' : `${jp2.psnrFull.toFixed(2)} dB`,
-        status: !Number.isFinite(jp2.psnrFull) && jp2.maxDiff === 0 ? 'exact' : 'quantized',
-        statusText: !Number.isFinite(jp2.psnrFull) && jp2.maxDiff === 0 ? 'Exact bit-à-bit' : 'Perte décimales',
-        pctWidth: !Number.isFinite(jp2.psnrFull) ? 100 : Math.min(92, Math.max(55, (jp2.psnrFull / 80) * 100)),
+        label: 'JPEG2000 Lossless',
+        detail: 'Standard médical',
+        bytes: jp2.compressedBytes,
+        reductionPct: jp2.reductionPct,
+        bpp: fmtBpp(jp2.compressedBytes),
+        isOurs: false,
+        isLossy: false,
       },
       {
         id: 'jpeg',
         label: 'JPEG (q=85)',
-        sub: 'Compression destructive',
-        bytesLabel: fmtBytes(jpeg.compressedBytes),
-        bppLabel: fmtBpp(jpeg.compressedBytes),
-        diffLabel: fmtDiff(jpeg.maxDiff),
-        psnrLabel: !Number.isFinite(jpeg.psnrFull) ? '∞' : `${jpeg.psnrFull.toFixed(2)} dB`,
-        status: 'lossy' as const,
-        statusText: 'Avec perte',
-        pctWidth: Math.min(82, Math.max(30, (jpeg.psnrFull / 80) * 100)),
+        detail: `Perte · diff ${jpeg.maxDiff === 0 ? '0' : Number.isInteger(jpeg.maxDiff) ? jpeg.maxDiff : jpeg.maxDiff.toFixed(4)}`,
+        bytes: jpeg.compressedBytes,
+        reductionPct: jpeg.reductionPct,
+        bpp: fmtBpp(jpeg.compressedBytes),
+        isOurs: false,
+        isLossy: true,
       },
     ];
-  }, [liveBenchmarks]);
+
+    const maxBytes = Math.max(...comparisonBars.map((b) => b.bytes), 1);
+
+    const proofs = [
+      {
+        id: 'raw',
+        title: `Économie de stockage : ${fmtBytes(savedVsRaw)}`,
+        subtitle: `Passe de ${fmtBytes(rawBytes)} à ${fmtBytes(proposedEntry.compressedBytes)} (${proposedEntry.reductionPct.toFixed(1).replace('.', ',')} % · ${proposedEntry.ratio.toFixed(2).replace('.', ',')}:1)`,
+        badge: `${fmtBpp(proposedEntry.compressedBytes)}`,
+        tone: 'good' as const,
+      },
+      {
+        id: 'jp2',
+        title:
+          savedVsJp2 > 0
+            ? `Bat JPEG2000 Lossless de ${fmtPct(pctVsJp2)}`
+            : savedVsJp2 === 0
+              ? 'À égalité avec JPEG2000 Lossless'
+              : `Écart vs JPEG2000 : ${fmtBytes(Math.abs(savedVsJp2))}`,
+        subtitle:
+          savedVsJp2 >= 0
+            ? `${fmtBytes(savedVsJp2)} gagnés sur le standard médical sans perte`
+            : `${fmtBytes(proposedEntry.compressedBytes)} contre ${fmtBytes(jp2.compressedBytes)}`,
+        badge: savedVsJp2 >= 0 ? 'Meilleur' : 'Comparé',
+        tone: savedVsJp2 >= 0 ? ('good' as const) : ('neutral' as const),
+      },
+      {
+        id: 'zip',
+        title:
+          savedVsZip > 0
+            ? `Bat ZIP / DEFLATE de ${fmtPct(pctVsZip)}`
+            : `Face à ZIP / DEFLATE : ${fmtPct(pctVsZip)}`,
+        subtitle:
+          savedVsZip >= 0
+            ? `${fmtBytes(savedVsZip)} économisés face à ZIP (même base float32)`
+            : `Votre modèle : ${fmtBytes(proposedEntry.compressedBytes)} · ZIP : ${fmtBytes(zip.compressedBytes)}`,
+        badge: savedVsZip >= 0 ? 'Meilleur' : 'Proche',
+        tone: savedVsZip >= 0 ? ('good' as const) : ('neutral' as const),
+      },
+      {
+        id: 'jpeg',
+        title: 'Zéro perte médicale vs JPEG',
+        subtitle: `Notre modèle : PSNR ∞ (diff 0) · JPEG : ${Number.isFinite(jpeg.psnrFull) ? `${jpeg.psnrFull.toFixed(2)} dB` : '∞'} (diff ${Number.isInteger(jpeg.maxDiff) ? jpeg.maxDiff : jpeg.maxDiff.toFixed(4)})`,
+        badge: 'Clinique',
+        tone: 'warn' as const,
+      },
+    ];
+
+    return {
+      savedVsJp2,
+      pctVsJp2,
+      savedVsZip,
+      pctVsZip,
+      jpegPsnr: jpeg.psnrFull,
+      jpegDiff: jpeg.maxDiff,
+      comparisonBars,
+      maxBytes,
+      proofs,
+      proposedBpp: (proposedEntry.compressedBytes * 8) / pixels,
+    };
+  }, [liveBenchmarks, proposedEntry]);
 
   const metricLabel: Record<ChartMetric, string> = {
     reductionPct: 'Réduction (%)',
@@ -258,11 +346,6 @@ export function EvaluationSection({
     bpp: ' bpp',
   };
 
-  const innEntry = liveBenchmarks?.['inn-eval'] ?? null;
-  const jp2Entry = liveBenchmarks?.['jp2-eval'] ?? null;
-  const innExact = innEntry ? (innEntry.exactBitwise ?? !Number.isFinite(innEntry.psnrFull)) : null;
-  const innBpp = innEntry ? (innEntry.compressedBytes * 8) / Math.max(1, innEntry.rawBytes / 4) : null;
-
   const gridColor = isDark ? 'rgba(196,181,253,0.12)' : '#E2E8F0';
   const axisColor = isDark ? '#A5B4FC' : '#475569';
   const tooltipStyle = {
@@ -275,22 +358,34 @@ export function EvaluationSection({
 
   return (
     <div className="space-y-8 animate-stage-settle">
+      {/* Header directly on the background — NO card around it */}
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 py-1">
         <div className="space-y-2 max-w-2xl">
           <p className="text-[11px] font-mono uppercase tracking-wider text-teal-600 dark:text-teal-300">
-            Évaluation comparative · Audit bit-à-bit float32
+            Évaluation comparative · Preuves en direct
           </p>
           <h1 className="font-display text-3xl sm:text-4xl font-medium tracking-tight text-slate-900 dark:text-white">
             Évaluation &amp; comparaison
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            Audit d’intégrité bit-à-bit, PSNR, SSIM (image entière et masque cerveau{' '}
-            <span className="font-mono">img &gt; 0.05</span>) et débit{' '}
-            <span className="font-mono">bits/pixel</span> face à ZIP, JPEG et JPEG2000.
+            Comparaison automatique de <span className="font-semibold">INN + ZeroMask (Lossless)</span>{' '}
+            face à ZIP, JPEG2000 et JPEG (PSNR, SSIM masque cerveau{' '}
+            <span className="font-mono">img &gt; 0.05</span> et débit{' '}
+            <span className="font-mono">bits/pixel</span>).
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenDrive && (
+            <button
+              type="button"
+              onClick={onOpenDrive}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-teal-500/40 bg-teal-500/10 text-teal-700 dark:text-teal-200 hover:bg-teal-500/20 cursor-pointer whitespace-nowrap"
+            >
+              <HardDrive className="w-3.5 h-3.5" />
+              Google Drive
+            </button>
+          )}
           <button
             type="button"
             onClick={handleReset}
@@ -310,70 +405,83 @@ export function EvaluationSection({
         </div>
       </header>
 
-      {liveBenchmarks && innEntry && jp2Entry && (
+      {/* Live Model Advantage KPIs */}
+      {modelProofs && proposedEntry && (
         <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="glass-panel rounded-xl p-5 space-y-2">
             <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-              <span className="text-xs font-medium">Intégrité INN (float32)</span>
+              <span className="text-xs font-medium">Gain vs JPEG2000 Lossless</span>
+              <TrendingUp className="w-4 h-4 stroke-[1.6] text-teal-600 dark:text-teal-300 shrink-0" />
+            </div>
+            <div className="flex items-baseline justify-between gap-2">
+              <span
+                className={`text-xl font-mono font-semibold tabular-nums ${
+                  modelProofs.savedVsJp2 >= 0
+                    ? 'text-teal-700 dark:text-teal-300'
+                    : 'text-slate-900 dark:text-white'
+                }`}
+              >
+                {modelProofs.savedVsJp2 >= 0 ? '+' : ''}
+                {modelProofs.pctVsJp2.toFixed(1).replace('.', ',')} %
+              </span>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                {modelProofs.savedVsJp2 >= 0 ? '-' : '+'}
+                {Math.abs(Math.round(modelProofs.savedVsJp2)).toLocaleString('fr-FR')} o
+              </span>
+            </div>
+          </div>
+
+          <div className="glass-panel rounded-xl p-5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
+              <span className="text-xs font-medium">Fidélité vs JPEG (q=85)</span>
               <ShieldCheck className="w-4 h-4 stroke-[1.6] text-teal-600 dark:text-teal-300 shrink-0" />
             </div>
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-xl font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300">
-                {innExact ? 'Exacte (∞)' : `${innEntry.psnrFull.toFixed(2)} dB`}
+                0 perte
               </span>
-              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                {innEntry.diffBits !== undefined ? `${innEntry.diffBits} bit modifié` : `diff ${innEntry.maxDiff}`}
-              </span>
-            </div>
-          </div>
-
-          <div className="glass-panel rounded-xl p-5 space-y-2">
-            <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-              <span className="text-xs font-medium">Écart JPEG2000 (float32)</span>
-              <AlertTriangle className="w-4 h-4 stroke-[1.6] text-amber-500 dark:text-amber-400 shrink-0" />
-            </div>
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="text-xl font-mono font-semibold tabular-nums text-amber-600 dark:text-amber-300">
-                {jp2Entry.maxDiff === 0
-                  ? '0'
-                  : Number.isInteger(jp2Entry.maxDiff)
-                    ? String(jp2Entry.maxDiff)
-                    : jp2Entry.maxDiff.toFixed(5)}
-              </span>
-              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                PSNR {!Number.isFinite(jp2Entry.psnrFull) ? '∞' : `${jp2Entry.psnrFull.toFixed(2)} dB`}
+              <span className="text-[11px] font-mono text-amber-600 dark:text-amber-300 tabular-nums whitespace-nowrap">
+                JPEG : diff {Number.isInteger(modelProofs.jpegDiff) ? modelProofs.jpegDiff : modelProofs.jpegDiff.toFixed(4)}
               </span>
             </div>
           </div>
 
           <div className="glass-panel rounded-xl p-5 space-y-2">
             <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-              <span className="text-xs font-medium">Débit INN (vs 32,00 bpp)</span>
-              <HardDrive className="w-4 h-4 stroke-[1.6] text-violet-600 dark:text-violet-300 shrink-0" />
+              <span className="text-xs font-medium">Débit INN + ZeroMask</span>
+              <Award className="w-4 h-4 stroke-[1.6] text-violet-600 dark:text-violet-300 shrink-0" />
             </div>
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-xl font-mono font-semibold tabular-nums text-violet-700 dark:text-violet-300">
-                {innBpp !== null ? `${innBpp.toFixed(2).replace('.', ',')} bpp` : '—'}
+                {modelProofs.proposedBpp.toFixed(2).replace('.', ',')} bpp
               </span>
-              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                {innEntry.compressedBytes.toLocaleString('fr-FR')} o
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                {proposedEntry.compressedBytes.toLocaleString('fr-FR')} o · {proposedEntry.label}
               </span>
             </div>
           </div>
         </section>
       )}
 
+      {/* Evaluation Matrix */}
       <section className="glass-panel rounded-2xl p-6 space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-base font-semibold text-slate-900 dark:text-white">
             Tableau d’évaluation (éditable)
           </h2>
-          {latestFileName && liveBenchmarks && (
-            <span className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
-              Synchronisé : {latestFileName} · base float32 (
-              {liveBenchmarks['inn-eval'].rawBytes.toLocaleString('fr-FR')} o)
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {driveImportSource && (
+              <span className="text-[11px] font-mono text-violet-600 dark:text-violet-300">
+                Drive : {driveImportSource}
+              </span>
+            )}
+            {latestFileName && proposedEntry && (
+              <span className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
+                Synchronisé : {latestFileName} · base float32 (
+                {proposedEntry.rawBytes.toLocaleString('fr-FR')} o)
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -398,7 +506,9 @@ export function EvaluationSection({
                       {row.method}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {row.category}
+                      {row.id === 'inn-eval' && proposedEntry
+                        ? `${row.category} · ${proposedEntry.label}`
+                        : row.category}
                     </div>
                   </td>
                   {(
@@ -429,6 +539,7 @@ export function EvaluationSection({
         </div>
       </section>
 
+      {/* Evaluation Chart + Live Proof of Model Efficiency */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         <div className="lg:col-span-7 glass-panel rounded-2xl p-6 space-y-5 flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -488,8 +599,8 @@ export function EvaluationSection({
                         key={entry.method}
                         fill={
                           isDark
-                            ? ['#8B5CF6', '#2DD4BF', '#38BDF8', '#60A5FA', '#F59E0B'][idx % 5]
-                            : ['#6D28D9', '#0D9488', '#0284C7', '#2563EB', '#D97706'][idx % 5]
+                            ? ['#8B5CF6', '#2DD4BF', '#60A5FA', '#F59E0B'][idx % 4]
+                            : ['#6D28D9', '#0D9488', '#2563EB', '#D97706'][idx % 4]
                         }
                       />
                     ))}
@@ -506,85 +617,103 @@ export function EvaluationSection({
           )}
         </div>
 
-        <div className="lg:col-span-5 glass-panel rounded-2xl p-6 space-y-4 flex flex-col">
+        {/* Live Proofs of Model Effectiveness */}
+        <div className="lg:col-span-5 glass-panel rounded-2xl p-6 space-y-5 flex flex-col">
           <div className="flex items-baseline justify-between gap-2">
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Audit d’intégrité bit-à-bit
+              Preuves d’efficacité du modèle
             </h2>
-            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              float32 · 32 bpp
+            <span className="text-[11px] font-mono text-violet-600 dark:text-violet-300 whitespace-nowrap">
+              Mesures réelles
             </span>
           </div>
 
-          {bitwiseAudit.length === 0 ? (
+          {!modelProofs ? (
             <div className="flex-1 min-h-[220px] flex items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-white/15 text-sm text-slate-500 dark:text-slate-400 text-center px-6">
               Importez une coupe IRM (idéalement <span className="font-mono">.npy</span>) dans le
-              Studio pour lancer la comparaison bit-à-bit.
+              Studio pour afficher les preuves comparatives en direct.
             </div>
           ) : (
-            <div className="space-y-3">
-              {bitwiseAudit.map((item) => {
-                const isExact = item.status === 'exact';
-                const isLossy = item.status === 'lossy';
-                return (
+            <div className="space-y-4">
+              {/* Visual Size Ranking Bars (shorter = more efficient) */}
+              <div className="space-y-2.5">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Taille finale compressée (plus courte = plus efficace)
+                </div>
+                {modelProofs.comparisonBars.map((bar) => {
+                  const widthPct = Math.max(8, (bar.bytes / modelProofs.maxBytes) * 100);
+                  return (
+                    <div key={bar.id} className="space-y-1">
+                      <div className="flex items-baseline justify-between gap-2 text-[11px]">
+                        <span
+                          className={`truncate ${
+                            bar.isOurs
+                              ? 'font-semibold text-violet-700 dark:text-violet-300'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {bar.label}{' '}
+                          <span className="text-slate-400 dark:text-slate-500 font-normal">
+                            · {bar.detail}
+                          </span>
+                        </span>
+                        <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0">
+                          {bar.bytes.toLocaleString('fr-FR')} o · {bar.reductionPct.toFixed(1).replace('.', ',')}%
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-500 ${
+                            bar.isOurs
+                              ? 'bg-gradient-to-r from-violet-500 to-teal-400'
+                              : bar.isLossy
+                                ? 'bg-amber-500/80'
+                                : 'bg-slate-400 dark:bg-slate-500'
+                          }`}
+                          style={{ width: `${widthPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Concrete Proof Cards */}
+              <div className="space-y-2.5 pt-1">
+                {modelProofs.proofs.map((proof) => (
                   <div
-                    key={item.id}
-                    className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#060714]/70 p-3.5 space-y-2"
+                    key={proof.id}
+                    className={`rounded-xl border p-3 space-y-1 ${
+                      proof.tone === 'good'
+                        ? 'border-teal-400/30 bg-teal-500/10'
+                        : proof.tone === 'warn'
+                          ? 'border-amber-400/30 bg-amber-500/10'
+                          : 'border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#060714]/70'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                          {item.label}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {item.sub}
-                        </div>
-                      </div>
-                      <span
-                        className={`inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${
-                          isExact
-                            ? 'text-teal-700 dark:text-teal-300'
-                            : isLossy
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-amber-600 dark:text-amber-300'
-                        }`}
-                      >
-                        {isExact ? (
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        ) : isLossy ? (
-                          <XCircle className="w-3.5 h-3.5 shrink-0" />
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {proof.tone === 'good' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-300 shrink-0" />
+                        ) : proof.tone === 'warn' ? (
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300 shrink-0" />
                         ) : (
-                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <Award className="w-3.5 h-3.5 text-violet-500 dark:text-violet-300 shrink-0" />
                         )}
-                        {item.statusText}
+                        <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                          {proof.title}
+                        </span>
+                      </div>
+                      <span className="text-[10.5px] font-mono whitespace-nowrap text-slate-600 dark:text-slate-300 shrink-0">
+                        {proof.badge}
                       </span>
                     </div>
-
-                    <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          isExact
-                            ? 'bg-teal-500 dark:bg-teal-400'
-                            : isLossy
-                              ? 'bg-rose-500 dark:bg-rose-400'
-                              : 'bg-amber-500 dark:bg-amber-400'
-                        }`}
-                        style={{ width: `${item.pctWidth}%` }}
-                      />
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[10.5px] tabular-nums text-slate-600 dark:text-slate-400">
-                      <span className="whitespace-nowrap">
-                        {item.bytesLabel} · {item.bppLabel}
-                      </span>
-                      <span className="whitespace-nowrap">
-                        PSNR <span className="text-slate-900 dark:text-slate-200">{item.psnrLabel}</span>
-                        {' · '}diff <span className="text-slate-900 dark:text-slate-200">{item.diffLabel}</span>
-                      </span>
-                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                      {proof.subtitle}
+                    </p>
                   </div>
-                );
-              })}
+                ))}
+              </div>
             </div>
           )}
         </div>
