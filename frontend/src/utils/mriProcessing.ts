@@ -33,6 +33,25 @@ export interface CompressionRunResult {
   decodeMs: number;
   encodedPreviewHex: string;
   histogram: HistogramBin[];
+  jp2Benchmark?: {
+    compressedBytes: number;
+    maxDiff: number;
+    psnrFull: number;
+    psnrBrain: number;
+    ssimFull: number;
+    ssimBrain: number;
+  } | null;
+  zeroMaskBenchmark?: {
+    checkpoint: string | null;
+    rawBytes: number;
+    compressedBytes: number;
+    maxDiff: number;
+    exactBitwise: boolean;
+    psnrFull: number;
+    psnrBrain: number;
+    ssimFull: number;
+    ssimBrain: number;
+  } | null;
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -437,6 +456,25 @@ interface RemoteCompressResponse {
   brainPixelRatio: number;
   encodeMs: number;
   decodeMs: number;
+  jp2?: {
+    compressedBytes: number;
+    maxDiff: number;
+    psnrFull: number | null;
+    psnrBrain: number | null;
+    ssimFull: number;
+    ssimBrain: number;
+  } | null;
+  zeroMask?: {
+    checkpoint: string | null;
+    rawBytes: number;
+    compressedBytes: number;
+    maxDiff: number;
+    exactBitwise: boolean;
+    psnrFull: number | null;
+    psnrBrain: number | null;
+    ssimFull: number;
+    ssimBrain: number;
+  } | null;
 }
 
 export async function runRemoteApiCompression(
@@ -506,6 +544,29 @@ export async function runRemoteApiCompression(
     decodeMs: data.decodeMs,
     encodedPreviewHex: bytesToHexPreview(compressedPayload, 14),
     histogram: buildHistogram(originalU8, 32),
+    jp2Benchmark: data.jp2
+      ? {
+          compressedBytes: data.jp2.compressedBytes,
+          maxDiff: data.jp2.maxDiff,
+          psnrFull: data.jp2.psnrFull === null ? Infinity : data.jp2.psnrFull,
+          psnrBrain: data.jp2.psnrBrain === null ? Infinity : data.jp2.psnrBrain,
+          ssimFull: data.jp2.ssimFull,
+          ssimBrain: data.jp2.ssimBrain,
+        }
+      : null,
+    zeroMaskBenchmark: data.zeroMask
+      ? {
+          checkpoint: data.zeroMask.checkpoint,
+          rawBytes: data.zeroMask.rawBytes,
+          compressedBytes: data.zeroMask.compressedBytes,
+          maxDiff: data.zeroMask.maxDiff,
+          exactBitwise: data.zeroMask.exactBitwise,
+          psnrFull: data.zeroMask.psnrFull === null ? Infinity : data.zeroMask.psnrFull,
+          psnrBrain: data.zeroMask.psnrBrain === null ? Infinity : data.zeroMask.psnrBrain,
+          ssimFull: data.zeroMask.ssimFull,
+          ssimBrain: data.zeroMask.ssimBrain,
+        }
+      : null,
   };
 }
 
@@ -686,7 +747,7 @@ export function computeMse(a: Float32Array, b: Float32Array): number {
 }
 
 export interface LiveBenchmarkRow {
-  id: 'inn-eval' | 'zeromask-eval' | 'zip-eval' | 'jpeg-eval';
+  id: 'inn-eval' | 'zeromask-eval' | 'uint32-eval' | 'zip-eval' | 'jpeg-eval' | 'jp2-eval';
   compressedBytes: number;
   rawBytes: number;
   reductionPct: number;
@@ -696,6 +757,48 @@ export interface LiveBenchmarkRow {
   ssimFull: number;
   ssimBrain: number;
   maxDiff: number;
+  sourceLabel?: string;
+}
+
+function byteShuffle32(bytes: Uint8Array): Uint8Array {
+  const n = bytes.length >> 2;
+  const out = new Uint8Array(bytes.length);
+  for (let i = 0; i < n; i++) {
+    out[i] = bytes[i * 4];
+    out[n + i] = bytes[i * 4 + 1];
+    out[2 * n + i] = bytes[i * 4 + 2];
+    out[3 * n + i] = bytes[i * 4 + 3];
+  }
+  return out;
+}
+
+function haarIntLift2D(u8: Uint8Array, size: number): Int16Array {
+  const tmp = new Int16Array(size * size);
+  const half = size >> 1;
+  // Horizontal integer lifting (reversible)
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < half; x++) {
+      const a = u8[y * size + 2 * x];
+      const b = u8[y * size + 2 * x + 1];
+      const d = b - a;
+      const s = a + (d >> 1);
+      tmp[y * size + x] = s;
+      tmp[y * size + half + x] = d;
+    }
+  }
+  // Vertical integer lifting (reversible)
+  const out = new Int16Array(size * size);
+  for (let x = 0; x < size; x++) {
+    for (let y = 0; y < half; y++) {
+      const a = tmp[2 * y * size + x];
+      const b = tmp[(2 * y + 1) * size + x];
+      const d = b - a;
+      const s = a + (d >> 1);
+      out[y * size + x] = s;
+      out[(half + y) * size + x] = d;
+    }
+  }
+  return out;
 }
 
 export async function runFairImageBenchmarks(
@@ -738,7 +841,12 @@ export async function runFairImageBenchmarks(
   const zmCompressed = await deflateBytes(zmPayload);
   const zmBytes = zmCompressed.byteLength;
 
-  // 3. Real JPEG (quality 85) via browser canvas
+  // 3. Real lossless UINT32 global (IEEE-754 32-bit byte-plane shuffled + deflate)
+  const shuffled32 = byteShuffle32(rawFloatView);
+  const uint32Compressed = await deflateBytes(shuffled32);
+  const uint32Bytes = uint32Compressed.byteLength;
+
+  // 4. Real JPEG (quality 85) via browser canvas
   const canvas = document.createElement('canvas');
   renderArrayToCanvas(canvas, originalU8, size);
   const jpegUrl = canvas.toDataURL('image/jpeg', 0.85);
@@ -766,6 +874,8 @@ export async function runFairImageBenchmarks(
     }
   }
 
+  // 5. Real JPEG2000 (Pillow OpenJPEG lossless from API when available, else lossless 2D Haar wavelet + deflate)
+  let jp2Row: LiveBenchmarkRow;
   const makeRow = (
     id: LiveBenchmarkRow['id'],
     compressedBytes: number,
@@ -774,7 +884,8 @@ export async function runFairImageBenchmarks(
     psnrBrain: number,
     ssimFull: number,
     ssimBrain: number,
-    maxDiff: number
+    maxDiff: number,
+    sourceLabel?: string
   ): LiveBenchmarkRow => ({
     id,
     compressedBytes,
@@ -786,7 +897,52 @@ export async function runFairImageBenchmarks(
     ssimFull,
     ssimBrain,
     maxDiff,
+    sourceLabel,
   });
+
+  if (innResult.jp2Benchmark) {
+    const j2 = innResult.jp2Benchmark;
+    jp2Row = makeRow(
+      'jp2-eval',
+      j2.compressedBytes,
+      rawFloatBytes,
+      j2.psnrFull,
+      j2.psnrBrain,
+      j2.ssimFull,
+      j2.ssimBrain,
+      j2.maxDiff,
+      'OpenJPEG'
+    );
+  } else {
+    const haar = haarIntLift2D(originalU8, size);
+    const haarBytes = new Uint8Array(haar.buffer, haar.byteOffset, haar.byteLength);
+    const haarComp = await deflateBytes(haarBytes);
+    jp2Row = makeRow(
+      'jp2-eval',
+      haarComp.byteLength,
+      rawFloatBytes,
+      Infinity,
+      Infinity,
+      1,
+      1,
+      0,
+      'Wavelet'
+    );
+  }
+
+  const zmRow = innResult.zeroMaskBenchmark
+    ? makeRow(
+        'zeromask-eval',
+        innResult.zeroMaskBenchmark.compressedBytes,
+        innResult.zeroMaskBenchmark.rawBytes,
+        innResult.zeroMaskBenchmark.psnrFull,
+        innResult.zeroMaskBenchmark.psnrBrain,
+        innResult.zeroMaskBenchmark.ssimFull,
+        innResult.zeroMaskBenchmark.ssimBrain,
+        innResult.zeroMaskBenchmark.maxDiff,
+        innResult.zeroMaskBenchmark.checkpoint || 'ZeroMaskCNN'
+      )
+    : makeRow('zeromask-eval', zmBytes, rawFloatBytes, Infinity, Infinity, 1, 1, 0, 'Mask');
 
   return {
     'inn-eval': makeRow(
@@ -799,9 +955,10 @@ export async function runFairImageBenchmarks(
       innResult.ssimBrain,
       innResult.maxDiff
     ),
-    'zeromask-eval': makeRow(
-      'zeromask-eval',
-      zmBytes,
+    'zeromask-eval': zmRow,
+    'uint32-eval': makeRow(
+      'uint32-eval',
+      uint32Bytes,
       rawFloatBytes,
       Infinity,
       Infinity,
@@ -809,16 +966,7 @@ export async function runFairImageBenchmarks(
       1,
       0
     ),
-    'zip-eval': makeRow(
-      'zip-eval',
-      zipBytes,
-      rawFloatBytes,
-      Infinity,
-      Infinity,
-      1,
-      1,
-      0
-    ),
+    'zip-eval': makeRow('zip-eval', zipBytes, rawFloatBytes, Infinity, Infinity, 1, 1, 0),
     'jpeg-eval': makeRow(
       'jpeg-eval',
       jpegBytes,
@@ -829,6 +977,7 @@ export async function runFairImageBenchmarks(
       computeSsim(originalNorm, jpegNorm, size, brainMask),
       jpegMaxDiff
     ),
+    'jp2-eval': jp2Row,
   };
 }
 
