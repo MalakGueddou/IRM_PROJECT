@@ -22,6 +22,8 @@ export interface CompressionRunResult {
   ratio: number;
   maxDiff: number;
   meanDiff: number;
+  diffBits?: number;
+  exactBitwise?: boolean;
   isLossless: boolean;
   psnrFull: number;
   psnrBrain: number;
@@ -455,6 +457,8 @@ interface RemoteCompressResponse {
   compressedBytes: number;
   maxDiff: number;
   meanDiff: number;
+  diffBits?: number;
+  exactBitwise?: boolean;
   psnrFull: number | null;
   psnrBrain: number | null;
   ssimFull: number;
@@ -540,7 +544,9 @@ export async function runRemoteApiCompression(
     ratio,
     maxDiff: data.maxDiff,
     meanDiff: data.meanDiff,
-    isLossless: data.maxDiff === 0,
+    diffBits: data.diffBits,
+    exactBitwise: data.exactBitwise,
+    isLossless: data.exactBitwise ?? data.maxDiff === 0,
     psnrFull: data.psnrFull === null ? Infinity : data.psnrFull,
     psnrBrain: data.psnrBrain === null ? Infinity : data.psnrBrain,
     ssimFull: data.ssimFull,
@@ -765,6 +771,8 @@ export interface LiveBenchmarkRow {
   ssimFull: number;
   ssimBrain: number;
   maxDiff: number;
+  diffBits?: number;
+  exactBitwise?: boolean;
   sourceLabel?: string;
 }
 
@@ -953,16 +961,20 @@ export async function runFairImageBenchmarks(
     : makeRow('zeromask-eval', zmBytes, rawFloatBytes, Infinity, Infinity, 1, 1, 0, 'Mask');
 
   return {
-    'inn-eval': makeRow(
-      'inn-eval',
-      innResult.compressedBytes,
-      innResult.rawBytes,
-      innResult.psnrFull,
-      innResult.psnrBrain,
-      innResult.ssimFull,
-      innResult.ssimBrain,
-      innResult.maxDiff
-    ),
+    'inn-eval': {
+      ...makeRow(
+        'inn-eval',
+        innResult.compressedBytes,
+        innResult.rawBytes,
+        innResult.psnrFull,
+        innResult.psnrBrain,
+        innResult.ssimFull,
+        innResult.ssimBrain,
+        innResult.maxDiff
+      ),
+      diffBits: innResult.diffBits,
+      exactBitwise: innResult.exactBitwise ?? innResult.maxDiff === 0,
+    },
     'zeromask-eval': zmRow,
     'uint32-eval': makeRow(
       'uint32-eval',
