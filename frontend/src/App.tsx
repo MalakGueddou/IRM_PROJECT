@@ -40,8 +40,8 @@ export default function App() {
     setLatestFileName(fileName);
     runFairImageBenchmarks(res)
       .then((benches) => setLiveBenchmarks(benches))
-      .catch(() => {
-        // keep previous benchmarks if browser API unavailable
+      .catch((err) => {
+        console.error('Benchmark error:', err);
       });
   };
 

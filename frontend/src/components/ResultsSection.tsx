@@ -86,25 +86,28 @@ export function ResultsSection({
     return { count, avgRaw, avgComp, avgRed, avgRatio, avgMse, maxDiff };
   }, [sessionHistory]);
 
-  // Charge automatiquement le vrai historique d'entraînement depuis l'API s'il existe dans le .pth / results/
-  useEffect(() => {
+  const fetchTrainingHistory = (force = false) => {
     if (!CONFIGURED_API_URL) return;
-    let active = true;
-    const hasAnyManual = lossRows.some((r) => r.trainLoss.trim() || r.valLoss.trim());
-    if (hasAnyManual) return;
+    const hasRealManual = lossRows.some((r) => {
+      const t = r.trainLoss.trim();
+      const v = r.valLoss.trim();
+      return (t !== '' && Number(t.replace(',', '.')) !== 0) || (v !== '' && Number(v.replace(',', '.')) !== 0);
+    });
+    if (!force && hasRealManual) return;
 
     fetch(`${CONFIGURED_API_URL.replace(/\/+$/, '')}/training-history`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { epochs?: LossEpochRow[] } | null) => {
-        if (!active || !data?.epochs || data.epochs.length === 0) return;
+        if (!data?.epochs || data.epochs.length === 0) return;
         setLossRows(data.epochs);
       })
-      .catch(() => {
-        // ignore if older api.py without /training-history
+      .catch((err) => {
+        console.error('Impossible de charger /training-history :', err);
       });
-    return () => {
-      active = false;
-    };
+  };
+
+  useEffect(() => {
+    fetchTrainingHistory(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -176,6 +179,7 @@ export function ResultsSection({
   const resetAll = () => {
     setLossRows(DEFAULT_LOSS_ROWS);
     setModelRows(DEFAULT_MODEL_RESULTS);
+    fetchTrainingHistory(true);
   };
 
   const exportCsv = () => {
