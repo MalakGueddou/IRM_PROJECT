@@ -58,6 +58,7 @@ export function StudioSection({
   const [result, setResult] = useState<CompressionRunResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showBrainContour, setShowBrainContour] = useState<boolean>(false);
+  const [showModelInput128, setShowModelInput128] = useState<boolean>(false);
   const [copiedHex, setCopiedHex] = useState<boolean>(false);
 
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -151,7 +152,7 @@ export function StudioSection({
         { gain: 16 }
       );
     }
-  }, [result, uploadedUrl, showBrainContour]);
+  }, [result, uploadedUrl, showBrainContour, showModelInput128]);
 
   const acceptFile = (file: File) => {
     const isNpy = file.name.toLowerCase().endsWith('.npy');
@@ -195,6 +196,7 @@ export function StudioSection({
     setResult(null);
     setErrorMsg(null);
     setShowBrainContour(false);
+    setShowModelInput128(false);
   };
 
   const copyHexPreview = async () => {
@@ -334,15 +336,30 @@ export function StudioSection({
                 )}
               </div>
               {uploadedUrl ? (
-                <button
-                  type="button"
-                  onClick={clearImage}
-                  aria-label="Retirer la photo"
-                  className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Effacer
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {result && uploadedUrl !== 'npy-remote' && (
+                    <button
+                      type="button"
+                      onClick={() => setShowModelInput128((v) => !v)}
+                      className={`text-[11px] font-medium px-2 py-1 rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                        showModelInput128
+                          ? 'border-violet-500/60 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                          : 'border-slate-300 dark:border-white/15 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {showModelInput128 ? '128×128' : 'HD'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={clearImage}
+                    aria-label="Retirer la photo"
+                    className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Effacer
+                  </button>
+                </div>
               ) : (
                 <span className="text-xs font-mono text-slate-500 dark:text-slate-400">128×128</span>
               )}
@@ -390,15 +407,15 @@ export function StudioSection({
               </div>
             ) : (
               <div className="aspect-square max-w-[260px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15 flex items-center justify-center">
-                {result ? (
-                  <canvas
-                    ref={origCanvasRef}
-                    className="w-full h-full object-contain [image-rendering:pixelated]"
-                  />
-                ) : uploadedUrl !== 'npy-remote' ? (
+                {uploadedUrl !== 'npy-remote' && !showModelInput128 ? (
                   <img
                     src={uploadedUrl}
                     alt={uploadedName || 'Aperçu image IRM'}
+                    className="w-full h-full object-contain"
+                  />
+                ) : result ? (
+                  <canvas
+                    ref={origCanvasRef}
                     className="w-full h-full object-contain"
                   />
                 ) : (
@@ -459,7 +476,7 @@ export function StudioSection({
                 {result ? (
                   <canvas
                     ref={reconCanvasRef}
-                    className="w-full h-full object-contain [image-rendering:pixelated]"
+                    className="w-full h-full object-contain"
                   />
                 ) : (
                   <span className="text-xs text-slate-400 px-4 text-center">
@@ -516,7 +533,7 @@ export function StudioSection({
               <div className="aspect-square max-w-[260px] mx-auto rounded-xl bg-[#070c18] overflow-hidden border border-slate-200 dark:border-white/15">
                 <canvas
                   ref={diffCanvasRef}
-                  className="w-full h-full object-contain [image-rendering:pixelated]"
+                  className="w-full h-full object-contain"
                 />
               </div>
             </div>
