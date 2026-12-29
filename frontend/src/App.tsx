@@ -194,14 +194,14 @@ export default function App() {
       {/* Main Workspace */}
       <div className="relative z-10 flex-1 min-w-0 flex flex-col lg:pl-[268px]">
         <main className="flex-1 w-full max-w-[1140px] mx-auto px-4 sm:px-8 lg:px-10 py-8 lg:py-10">
-          {activeTab === 'studio' && (
+          <div className={activeTab === 'studio' ? '' : 'hidden'}>
             <StudioSection
               isDark={isDark}
               history={sessionHistory}
               onHistoryChange={setSessionHistory}
               onResultComputed={handleStudioResult}
             />
-          )}
+          </div>
           {activeTab === 'results' && (
             <ResultsSection
               isDark={isDark}
