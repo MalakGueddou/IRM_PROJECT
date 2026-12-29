@@ -105,8 +105,7 @@ export interface EvalRow {
 }
 
 export const DEFAULT_EVAL_ROWS: EvalRow[] = [
-  { id: 'inn-eval', method: 'INN (Lossless)', category: 'Modèle proposé', reductionPct: '', ratio: '', psnrFull: '', psnrBrain: '', ssimFull: '', ssimBrain: '', maxDiff: '' },
-  { id: 'zeromask-eval', method: 'ZeroMaskCNN', category: 'Modèle proposé', reductionPct: '', ratio: '', psnrFull: '', psnrBrain: '', ssimFull: '', ssimBrain: '', maxDiff: '' },
+  { id: 'inn-eval', method: 'INN + ZeroMask (Lossless)', category: 'Modèle proposé', reductionPct: '', ratio: '', psnrFull: '', psnrBrain: '', ssimFull: '', ssimBrain: '', maxDiff: '' },
   { id: 'zip-eval', method: 'ZIP / DEFLATE (niv. 6)', category: 'Sans perte classique', reductionPct: '', ratio: '', psnrFull: '', psnrBrain: '', ssimFull: '', ssimBrain: '', maxDiff: '' },
   { id: 'jp2-eval', method: 'JPEG2000 Lossless', category: 'Sans perte float32', reductionPct: '', ratio: '', psnrFull: '', psnrBrain: '', ssimFull: '', ssimBrain: '', maxDiff: '' },
   { id: 'jpeg-eval', method: 'JPEG (q=85)', category: 'Avec perte classique', reductionPct: '', ratio: '', psnrFull: '', psnrBrain: '', ssimFull: '', ssimBrain: '', maxDiff: '' },

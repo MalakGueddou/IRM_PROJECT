@@ -21,7 +21,6 @@ import {
 } from 'recharts';
 import { DEFAULT_EVAL_ROWS, EvalRow } from '../data/projectData';
 import { LiveBenchmarkRow } from '../utils/mriProcessing';
-import { ParsedEvalPatch } from '../utils/googleDrive';
 
 const EVAL_KEY = 'bmcs_eval_rows_v3';
 
@@ -32,7 +31,6 @@ interface EvaluationSectionProps {
   latestFileName: string | null;
   liveBenchmarks: Record<LiveBenchmarkRow['id'], LiveBenchmarkRow> | null;
   onOpenDrive?: () => void;
-  importedEvalBatch?: { id: number; sourceName: string; patches: ParsedEvalPatch[] } | null;
 }
 
 export function EvaluationSection({
