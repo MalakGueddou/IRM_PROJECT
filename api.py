@@ -331,17 +331,20 @@ async def compress(file: UploadFile = File(...)):
     try:
         if filename.lower().endswith(".npy"):
             arr = np.load(io.BytesIO(content)).astype(np.float32)
+            if arr.ndim > 2:
+                arr = np.squeeze(arr)
             if arr.max() > 1.0:
                 arr = arr / 255.0
-            arr = np.clip(arr, 0.0, 1.0)
-            arr_u8 = (arr * 255.0).astype(np.uint8)
-            if arr_u8.shape != (size, size):
-                orig_u8 = np.array(
-                    Image.fromarray(arr_u8).resize((size, size), Image.Resampling.LANCZOS),
-                    dtype=np.uint8,
+            arr = np.clip(arr, 0.0, 1.0).astype(np.float32)
+            if arr.shape != (size, size):
+                orig_norm = np.array(
+                    Image.fromarray(arr).resize((size, size), Image.Resampling.BILINEAR),
+                    dtype=np.float32,
                 )
+                orig_norm = np.clip(orig_norm, 0.0, 1.0).astype(np.float32)
             else:
-                orig_u8 = arr_u8
+                orig_norm = arr
+            orig_u8 = np.clip(np.rint(orig_norm * 255.0), 0, 255).astype(np.uint8)
         else:
             img = Image.open(io.BytesIO(content)).convert("L")
             if img.size != (size, size):
@@ -349,10 +352,9 @@ async def compress(file: UploadFile = File(...)):
             canvas = Image.new("L", (size, size), color=0)
             canvas.paste(img, ((size - img.width) // 2, (size - img.height) // 2))
             orig_u8 = np.array(canvas, dtype=np.uint8)
+            orig_norm = orig_u8.astype(np.float32) / 255.0
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Impossible de lire l'image : {exc}") from exc
-
-    orig_norm = orig_u8.astype(np.float32) / 255.0
     x = torch.from_numpy(orig_norm).unsqueeze(0).unsqueeze(0).to(DEVICE, dtype=torch.float32)
     raw_bytes = int(x.numel() * x.element_size())
 
@@ -442,6 +444,13 @@ async def compress(file: UploadFile = File(...)):
     except Exception:
         jp2_info = None
 
+    zip_buf_fair = io.BytesIO()
+    with zipfile.ZipFile(zip_buf_fair, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        npy_bio = io.BytesIO()
+        np.save(npy_bio, orig_norm, allow_pickle=False)
+        zf.writestr("slice.npy", npy_bio.getvalue())
+    zip_fair_info = {"compressedBytes": len(zip_buf_fair.getvalue()), "rawBytes": raw_bytes}
+
     return {
         "size": size,
         "checkpoint": CHECKPOINT_PATH.name if CHECKPOINT_PATH else None,
@@ -463,4 +472,5 @@ async def compress(file: UploadFile = File(...)):
         "decodeMs": float(decode_ms),
         "zeroMask": zero_mask_info,
         "jp2": jp2_info,
+        "zipFair": zip_fair_info,
     }

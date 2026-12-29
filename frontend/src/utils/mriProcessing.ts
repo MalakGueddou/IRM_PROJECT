@@ -52,6 +52,10 @@ export interface CompressionRunResult {
     ssimFull: number;
     ssimBrain: number;
   } | null;
+  zipFairBenchmark?: {
+    compressedBytes: number;
+    rawBytes: number;
+  } | null;
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -466,6 +470,7 @@ interface RemoteCompressResponse {
     ssimFull: number;
     ssimBrain: number;
   } | null;
+  zipFair?: { compressedBytes: number; rawBytes: number } | null;
   zeroMask?: {
     checkpoint: string | null;
     rawBytes: number;
@@ -569,6 +574,7 @@ export async function runRemoteApiCompression(
           ssimBrain: data.zeroMask.ssimBrain,
         }
       : null,
+    zipFairBenchmark: data.zipFair ?? null,
   };
 }
 
@@ -814,9 +820,9 @@ export async function runFairImageBenchmarks(
     originalNorm.byteLength
   );
 
-  // 1. Real ZIP (deflate) on exact float32 tensor bytes (same baseline as IRM-INN-ZIP-v1)
-  const zipCompressed = await deflateBytes(rawFloatView);
-  const zipBytes = zipCompressed.byteLength;
+  const zipBytes = innResult.zipFairBenchmark
+    ? innResult.zipFairBenchmark.compressedBytes
+    : (await deflateBytes(rawFloatView)).byteLength;
 
   // 2. Real lossless ZeroMask (1-bit mask + non-zero float32 values) + deflate
   const maskByteLen = Math.ceil(originalNorm.length / 8);
