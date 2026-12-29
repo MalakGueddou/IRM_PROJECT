@@ -509,6 +509,7 @@ export async function runRemoteApiCompression(
     throw new Error(detail);
   }
 
+  if (!(response.headers.get('content-type') || '').includes('application/json')) { throw new Error('JSON invalide'); }
   const data = (await response.json()) as RemoteCompressResponse;
   const originalU8 = new Uint8Array(data.originalU8);
   const reconstructedU8 = new Uint8Array(data.reconstructedU8);

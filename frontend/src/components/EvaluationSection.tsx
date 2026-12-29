@@ -21,7 +21,7 @@ import {
 import { DEFAULT_EVAL_ROWS, EvalRow } from '../data/projectData';
 import { LiveBenchmarkRow } from '../utils/mriProcessing';
 
-const EVAL_KEY = 'bmcs_eval_rows_v1';
+const EVAL_KEY = 'bmcs_eval_rows_v2';
 
 type ChartMetric = 'reductionPct' | 'psnrBrain' | 'psnrFull' | 'ssimBrain' | 'bpp';
 
@@ -488,8 +488,8 @@ export function EvaluationSection({
                         key={entry.method}
                         fill={
                           isDark
-                            ? ['#8B5CF6', '#2DD4BF', '#F59E0B', '#60A5FA'][idx % 4]
-                            : ['#6D28D9', '#0D9488', '#D97706', '#2563EB'][idx % 4]
+                            ? ['#8B5CF6', '#2DD4BF', '#38BDF8', '#60A5FA', '#F59E0B'][idx % 5]
+                            : ['#6D28D9', '#0D9488', '#0284C7', '#2563EB', '#D97706'][idx % 5]
                         }
                       />
                     ))}

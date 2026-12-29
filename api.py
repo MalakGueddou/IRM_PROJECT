@@ -17,6 +17,7 @@ import os
 import sys
 import time
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Optional
 
@@ -425,35 +426,35 @@ async def compress(file: UploadFile = File(...)):
     except Exception:
         zero_mask_info = None
 
-    # Benchmark JPEG2000 réel (sans perte via Pillow/OpenJPEG si disponible)
+    # Benchmark JPEG2000 réel SANS PERTE bit-à-bit sur float32 (méthode exacte Untitled1.ipynb)
     jp2_info = None
     try:
+        orig_c = np.ascontiguousarray(orig_norm, dtype=np.float32)
+        jp2_src = orig_c.view(np.uint8).reshape(size, size * 4)
         jp2_buf = io.BytesIO()
-        Image.fromarray(orig_u8).save(jp2_buf, format="JPEG2000", irreversible=False)
+        Image.fromarray(jp2_src, mode="L").save(jp2_buf, format="JPEG2000", irreversible=False)
         jp2_bytes = jp2_buf.getvalue()
         jp2_buf.seek(0)
-        jp2_rec_u8 = np.array(Image.open(jp2_buf).convert("L"), dtype=np.uint8)
-        jp2_rec_norm = jp2_rec_u8.astype(np.float32) / 255.0
-        jp2_diff = np.abs(orig_norm - jp2_rec_norm)
-        jp2_mse_f = float(np.mean((orig_norm - jp2_rec_norm) ** 2))
-        jp2_mse_b = float(np.mean((orig_norm[mask] - jp2_rec_norm[mask]) ** 2)) if np.any(mask) else 0.0
+        jp2_rec_bytes = np.array(Image.open(jp2_buf), dtype=np.uint8)
+        jp2_rec_f32 = jp2_rec_bytes.reshape(size, size, 4).copy().view(np.float32).reshape(size, size)
+        jp2_diff_bits = int(np.count_nonzero(orig_norm.view(np.uint32) != jp2_rec_f32.view(np.uint32)))
+        jp2_diff = np.abs(orig_norm - jp2_rec_f32)
+        jp2_mse_f = 0.0 if jp2_diff_bits == 0 else float(np.mean((orig_norm - jp2_rec_f32) ** 2))
+        jp2_mse_b = 0.0 if jp2_diff_bits == 0 else (float(np.mean((orig_norm[mask] - jp2_rec_f32[mask]) ** 2)) if np.any(mask) else 0.0)
         jp2_info = {
             "compressedBytes": len(jp2_bytes),
-            "maxDiff": round(float(jp2_diff.max()), 5),
+            "maxDiff": 0 if jp2_diff_bits == 0 else round(float(jp2_diff.max()), 5),
             "psnrFull": None if jp2_mse_f == 0 else float(10 * np.log10(1.0 / jp2_mse_f)),
             "psnrBrain": None if jp2_mse_b == 0 else float(10 * np.log10(1.0 / jp2_mse_b)),
-            "ssimFull": _ssim_simple(orig_norm, jp2_rec_norm),
-            "ssimBrain": _ssim_simple(orig_norm[mask], jp2_rec_norm[mask]) if np.any(mask) else 1.0,
+            "ssimFull": 1.0 if jp2_diff_bits == 0 else _ssim_simple(orig_norm, jp2_rec_f32),
+            "ssimBrain": 1.0 if jp2_diff_bits == 0 else (_ssim_simple(orig_norm[mask], jp2_rec_f32[mask]) if np.any(mask) else 1.0),
         }
     except Exception:
         jp2_info = None
 
-    zip_buf_fair = io.BytesIO()
-    with zipfile.ZipFile(zip_buf_fair, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        npy_bio = io.BytesIO()
-        np.save(npy_bio, orig_norm, allow_pickle=False)
-        zf.writestr("slice.npy", npy_bio.getvalue())
-    zip_fair_info = {"compressedBytes": len(zip_buf_fair.getvalue()), "rawBytes": raw_bytes}
+    # Benchmark ZIP / DEFLATE niveau 6 sur octets float32 exacts (Untitled1.ipynb)
+    zip_deflate_bytes = zlib.compress(orig_norm.astype(np.float32, copy=False).tobytes(), level=6)
+    zip_fair_info = {"compressedBytes": len(zip_deflate_bytes), "rawBytes": raw_bytes}
 
     return {
         "size": size,

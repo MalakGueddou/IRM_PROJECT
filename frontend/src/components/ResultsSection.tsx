@@ -96,7 +96,7 @@ export function ResultsSection({
     if (!force && hasRealManual) return;
 
     fetch(`${CONFIGURED_API_URL.replace(/\/+$/, '')}/training-history`)
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => ((res.ok && (res.headers.get('content-type') || '').includes('application/json')) ? res.json() : null))
       .then((data: { epochs?: LossEpochRow[] } | null) => {
         if (!data?.epochs || data.epochs.length === 0) return;
         setLossRows(data.epochs);
