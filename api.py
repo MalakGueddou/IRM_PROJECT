@@ -233,10 +233,23 @@ def _ssim_simple(a: np.ndarray, b: np.ndarray) -> float:
     return float(((2 * ma * mb + c1) * (2 * cov + c2)) / ((ma ** 2 + mb ** 2 + c1) * (va + vb + c2)))
 
 
-def _run_zeromask_exact(x: torch.Tensor, orig_norm: np.ndarray, mask: np.ndarray):
-    """Reproduit exactement results/compression/zeromask_compression.py + zeromask_decompression.py."""
-    import zlib
+def _byte_shuffle_f32(arr: np.ndarray) -> bytes:
+    """Regroupe les 4 plans d'octets IEEE-754 float32 (strictement réversible, 0 perte)."""
+    a = np.ascontiguousarray(arr, dtype=np.float32)
+    if a.size == 0:
+        return b""
+    return np.ascontiguousarray(a.view(np.uint8).reshape(-1, 4).T).tobytes()
 
+
+def _byte_unshuffle_f32(data: bytes, n_floats: int) -> np.ndarray:
+    """Inverse exacte de _byte_shuffle_f32."""
+    if n_floats == 0:
+        return np.empty(0, dtype=np.float32)
+    return np.ascontiguousarray(np.frombuffer(data, dtype=np.uint8).reshape(4, n_floats).T).view(np.float32).copy()
+
+
+def _run_zeromask_exact(x: torch.Tensor, orig_norm: np.ndarray, mask: np.ndarray):
+    """Reproduit ZeroMaskCNN + option byte-shuffle IEEE-754 (0 réentraînement, exact bit-à-bit)."""
     if ZERO_MODEL is None:
         return None
     raw_bytes = int(x.numel() * x.element_size())
@@ -253,20 +266,38 @@ def _run_zeromask_exact(x: torch.Tensor, orig_norm: np.ndarray, mask: np.ndarray
         correction = true_np ^ pred_np
         nonzero_values = B_np[~true_np]
         packed_correction = np.packbits(correction.reshape(-1))
-        payload = A_np.tobytes() + packed_correction.tobytes() + nonzero_values.tobytes()
-        compressed = zlib.compress(payload, level=9)
+
+        # Flux standard IRM-ZEROMASK-ZLIB-v1
+        raw_payload = A_np.tobytes() + packed_correction.tobytes() + nonzero_values.tobytes()
+        raw_compressed = zlib.compress(raw_payload, level=9)
+
+        # Flux optimisé IRM-ZEROMASK-SHUF-ZLIB-v1 (byte-shuffle IEEE-754 sur A et valeurs non nulles)
+        shuf_a = _byte_shuffle_f32(A_np)
+        shuf_nz = _byte_shuffle_f32(nonzero_values)
+        shuf_payload = shuf_a + packed_correction.tobytes() + shuf_nz
+        shuf_compressed = zlib.compress(shuf_payload, level=9)
+
+        use_shuffle = len(shuf_compressed) < len(raw_compressed)
+        compressed = shuf_compressed if use_shuffle else raw_compressed
+        codec_name = "IRM-ZEROMASK-SHUF-ZLIB-v1" if use_shuffle else "IRM-ZEROMASK-ZLIB-v1"
         encode_ms = (time.perf_counter() - t0) * 1000.0
 
         t1 = time.perf_counter()
         dec_payload = zlib.decompress(compressed)
         a_bytes = int(A_np.nbytes)
         c_bytes = int(packed_correction.nbytes)
-        A_dec = np.frombuffer(dec_payload[:a_bytes], dtype=np.float32).reshape(A_np.shape).copy()
+        if use_shuffle:
+            A_dec = _byte_unshuffle_f32(dec_payload[:a_bytes], A_np.size).reshape(A_np.shape)
+        else:
+            A_dec = np.frombuffer(dec_payload[:a_bytes], dtype=np.float32).reshape(A_np.shape).copy()
         corr_dec = np.unpackbits(np.frombuffer(dec_payload[a_bytes:a_bytes + c_bytes], dtype=np.uint8))
         corr_dec = corr_dec[: true_np.size].reshape(true_np.shape).astype(bool)
         pred_dec = (ZERO_MODEL(torch.from_numpy(A_dec).to(DEVICE)) >= 0).detach().cpu().numpy().astype(bool)
         recovered_mask = pred_dec ^ corr_dec
-        values_dec = np.frombuffer(dec_payload[a_bytes + c_bytes:], dtype=np.float32)
+        if use_shuffle:
+            values_dec = _byte_unshuffle_f32(dec_payload[a_bytes + c_bytes:], nonzero_values.size)
+        else:
+            values_dec = np.frombuffer(dec_payload[a_bytes + c_bytes:], dtype=np.float32)
         B_dec = np.zeros(B_np.shape, dtype=np.float32)
         B_dec[~recovered_mask] = values_dec
         combined = torch.from_numpy(np.concatenate([A_dec, B_dec], axis=1)).to(DEVICE)
@@ -282,9 +313,11 @@ def _run_zeromask_exact(x: torch.Tensor, orig_norm: np.ndarray, mask: np.ndarray
     mse_f = 0.0 if diff_bits == 0 else float(np.mean((orig_2d - rest_2d) ** 2))
     mse_b = 0.0 if diff_bits == 0 else (float(np.mean((orig_2d[mask] - rest_2d[mask]) ** 2)) if np.any(mask) else 0.0)
     return {
+        "codec": codec_name,
         "checkpoint": ZEROMASK_PATH.name if ZEROMASK_PATH else None,
         "rawBytes": raw_bytes,
         "compressedBytes": len(compressed),
+        "rawZlibBytes": len(raw_compressed),
         "maxDiff": 0 if diff_bits == 0 else round(float(diff_f32.max()), 5),
         "diffBits": diff_bits,
         "exactBitwise": diff_bits == 0,
@@ -356,6 +389,7 @@ async def compress(file: UploadFile = File(...)):
             orig_norm = orig_u8.astype(np.float32) / 255.0
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Impossible de lire l'image : {exc}") from exc
+
     x = torch.from_numpy(orig_norm).unsqueeze(0).unsqueeze(0).to(DEVICE, dtype=torch.float32)
     raw_bytes = int(x.numel() * x.element_size())
 
@@ -426,7 +460,7 @@ async def compress(file: UploadFile = File(...)):
     except Exception:
         zero_mask_info = None
 
-    # Benchmark JPEG2000 réel SANS PERTE bit-à-bit sur float32 (méthode exacte Untitled1.ipynb)
+    # Benchmark JPEG2000 réel SANS PERTE bit-à-bit sur float32 (méthode exacte Untitled1.ipynb, cellule 38)
     jp2_info = None
     try:
         orig_c = np.ascontiguousarray(orig_norm, dtype=np.float32)
@@ -452,7 +486,7 @@ async def compress(file: UploadFile = File(...)):
     except Exception:
         jp2_info = None
 
-    # Benchmark ZIP / DEFLATE niveau 6 sur octets float32 exacts (Untitled1.ipynb)
+    # Benchmark ZIP / DEFLATE niveau 6 sur les octets float32 exacts (méthode exacte Untitled1.ipynb, cellule 127)
     zip_deflate_bytes = zlib.compress(orig_norm.astype(np.float32, copy=False).tobytes(), level=6)
     zip_fair_info = {"compressedBytes": len(zip_deflate_bytes), "rawBytes": raw_bytes}
 
@@ -465,9 +499,9 @@ async def compress(file: UploadFile = File(...)):
         "rawBytes": raw_bytes,
         "compressedBytes": len(compressed_bytes_data),
         "maxDiff": max_diff_val,
+        "meanDiff": mean_diff_val,
         "diffBits": diff_bits,
         "exactBitwise": diff_bits == 0,
-        "meanDiff": mean_diff_val,
         "mseFull": mse_full,
         "mseBrain": mse_brain,
         "psnrFull": psnr_full,
