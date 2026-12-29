@@ -57,7 +57,9 @@ export interface CompressionRunResult {
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Impossible de charger cette image.'));
     img.src = src;
@@ -109,12 +111,12 @@ function pixelShuffle2x(src: Uint8Array, h: number, w: number, c: number): Uint8
 async function deflateBytes(input: Uint8Array): Promise<Uint8Array> {
   if (typeof CompressionStream !== 'undefined') {
     const stream = new CompressionStream('deflate');
+    const bufferPromise = new Response(stream.readable).arrayBuffer();
     const writer = stream.writable.getWriter();
     const copy = new Uint8Array(input.byteLength);
     copy.set(input);
-    await writer.write(copy);
-    await writer.close();
-    const buffer = await new Response(stream.readable).arrayBuffer();
+    const writePromise = writer.write(copy).then(() => writer.close());
+    const [buffer] = await Promise.all([bufferPromise, writePromise]);
     return new Uint8Array(buffer);
   }
   const out: number[] = [];
@@ -131,12 +133,12 @@ async function deflateBytes(input: Uint8Array): Promise<Uint8Array> {
 async function inflateBytes(compressed: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream !== 'undefined') {
     const stream = new DecompressionStream('deflate');
+    const bufferPromise = new Response(stream.readable).arrayBuffer();
     const writer = stream.writable.getWriter();
     const copy = new Uint8Array(compressed.byteLength);
     copy.set(compressed);
-    await writer.write(copy);
-    await writer.close();
-    const buffer = await new Response(stream.readable).arrayBuffer();
+    const writePromise = writer.write(copy).then(() => writer.close());
+    const [buffer] = await Promise.all([bufferPromise, writePromise]);
     return new Uint8Array(buffer);
   }
   const out: number[] = [];
