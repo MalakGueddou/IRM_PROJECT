@@ -1,181 +1,163 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Cpu, Download, Layers, Plus, RotateCcw, Scale, ShieldCheck, Timer, Trash2 } from 'lucide-react';
+import {
+  Award,
+  CheckCircle2,
+  Download,
+  HardDrive,
+  RotateCcw,
+  ShieldCheck,
+  TrendingUp,
+} from 'lucide-react';
 import {
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
-  Legend,
-  Line,
-  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
-import {
-  ABLATION_META,
-  ABLATION_RESULTS,
-  DEFAULT_LOSS_ROWS,
-  DEFAULT_MODEL_RESULTS,
-  INN_TEST_LOSS,
-  INN_TRAINING_CONFIG,
-  LossEpochRow,
-  ModelResultRow,
-  UINT32_GLOBAL_PROOF,
-  ZEROMASK_ARCH_LAYERS,
-  ZEROMASK_META,
-} from '../data/projectData';
-import { LiveBenchmarkRow, SessionHistoryItem } from '../utils/mriProcessing';
+import { DEFAULT_EVAL_ROWS, EvalRow, ParsedEvalPatch } from '../data/projectData';
+import { LiveBenchmarkRow } from '../utils/mriProcessing';
 
-const LOSS_KEY = 'bmcs_loss_rows_v2';
-const RESULTS_KEY = 'bmcs_model_results_v2';
-const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.trim() || '';
+const EVAL_KEY = 'bmcs_eval_rows_v4';
 
-interface ResultsSectionProps {
+type ChartMetric = 'reductionPct' | 'psnrBrain' | 'psnrFull' | 'ssimBrain' | 'bpp';
+
+interface EvaluationSectionProps {
   isDark: boolean;
-  sessionHistory: SessionHistoryItem[];
   latestFileName: string | null;
   liveBenchmarks: Record<LiveBenchmarkRow['id'], LiveBenchmarkRow> | null;
+  onOpenDrive?: () => void;
+  importedEvalBatch?: { id: number; sourceName: string; patches: ParsedEvalPatch[] } | null;
 }
 
-export function ResultsSection({
+export function EvaluationSection({
   isDark,
-  sessionHistory,
   latestFileName,
-}: ResultsSectionProps) {
-  const [lossRows, setLossRows] = useState<LossEpochRow[]>(() => {
+  liveBenchmarks,
+  onOpenDrive,
+  importedEvalBatch,
+}: EvaluationSectionProps) {
+  const [rows, setRows] = useState<EvalRow[]>(() => {
     try {
-      const saved = localStorage.getItem(LOSS_KEY);
-      if (saved) return JSON.parse(saved) as LossEpochRow[];
+      const saved = localStorage.getItem(EVAL_KEY);
+      if (saved) return JSON.parse(saved) as EvalRow[];
     } catch {
       // ignore
     }
-    return DEFAULT_LOSS_ROWS;
+    return DEFAULT_EVAL_ROWS;
   });
 
-  const [modelRows, setModelRows] = useState<ModelResultRow[]>(() => {
-    try {
-      const saved = localStorage.getItem(RESULTS_KEY);
-      if (saved) return JSON.parse(saved) as ModelResultRow[];
-    } catch {
-      // ignore
-    }
-    return DEFAULT_MODEL_RESULTS;
-  });
+  const [activeMetric, setActiveMetric] = useState<ChartMetric>('reductionPct');
+  const [driveImportSource, setDriveImportSource] = useState<string | null>(null);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(LOSS_KEY, JSON.stringify(lossRows));
-    } catch {
-      // ignore
-    }
-  }, [lossRows]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(RESULTS_KEY, JSON.stringify(modelRows));
-    } catch {
-      // ignore
-    }
-  }, [modelRows]);
-
-  const liveSummary = useMemo(() => {
-    if (sessionHistory.length === 0) return null;
-    const count = sessionHistory.length;
-    const avgRaw = sessionHistory.reduce((s, i) => s + i.rawBytes, 0) / count;
-    const avgComp = sessionHistory.reduce((s, i) => s + i.compressedBytes, 0) / count;
-    const avgRed = sessionHistory.reduce((s, i) => s + i.reductionPct, 0) / count;
-    const avgRatio = avgComp > 0 ? avgRaw / avgComp : 1;
-    const avgMse = sessionHistory.reduce((s, i) => s + i.mse, 0) / count;
-    const maxDiff = Math.max(...sessionHistory.map((i) => i.maxDiff));
-    return { count, avgRaw, avgComp, avgRed, avgRatio, avgMse, maxDiff };
-  }, [sessionHistory]);
-
-  const fetchTrainingHistory = (force = false) => {
-    if (!CONFIGURED_API_URL) return;
-    const hasRealManual = lossRows.some((r) => {
-      const t = r.trainLoss.trim();
-      const v = r.valLoss.trim();
-      return (t !== '' && Number(t.replace(',', '.')) !== 0) || (v !== '' && Number(v.replace(',', '.')) !== 0);
-    });
-    if (!force && hasRealManual) return;
-
-    fetch(`${CONFIGURED_API_URL.replace(/\/+$/, '')}/training-history`)
-      .then((res) => {
-        const contentType = res.headers.get('content-type') || '';
-        if (!res.ok || !contentType.includes('application/json')) {
-          return null;
-        }
-        return res.json() as Promise<{ epochs?: LossEpochRow[] }>;
+    if (!importedEvalBatch || importedEvalBatch.patches.length === 0) return;
+    setRows((prev) =>
+      prev.map((row) => {
+        const patch = importedEvalBatch.patches.find((p) => p.id === row.id);
+        if (!patch) return row;
+        return {
+          ...row,
+          ...(patch.reductionPct !== undefined ? { reductionPct: patch.reductionPct } : {}),
+          ...(patch.ratio !== undefined ? { ratio: patch.ratio } : {}),
+          ...(patch.psnrFull !== undefined ? { psnrFull: patch.psnrFull } : {}),
+          ...(patch.psnrBrain !== undefined ? { psnrBrain: patch.psnrBrain } : {}),
+          ...(patch.ssimFull !== undefined ? { ssimFull: patch.ssimFull } : {}),
+          ...(patch.ssimBrain !== undefined ? { ssimBrain: patch.ssimBrain } : {}),
+          ...(patch.maxDiff !== undefined ? { maxDiff: patch.maxDiff } : {}),
+        };
       })
-      .then((data) => {
-        if (!data?.epochs || data.epochs.length === 0) return;
-        setLossRows(data.epochs);
-      })
-      .catch(() => {
-        // Silently ignore when remote training API is unreachable
-      });
-  };
+    );
+    setDriveImportSource(importedEvalBatch.sourceName);
+  }, [importedEvalBatch]);
 
-  // Charge automatiquement le vrai historique d'entraînement depuis l'API s'il existe dans le .pth / results/
   useEffect(() => {
-    fetchTrainingHistory(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    try {
+      localStorage.setItem(EVAL_KEY, JSON.stringify(rows));
+    } catch {
+      // ignore
+    }
+  }, [rows]);
 
-  // Les résultats d'expériences dataset (19 551 / 6 248 / 128 432 images) ne sont pas écrasés par une image isolée du Studio.
-  // Les mesures en direct sont affichées dans le bandeau de session ci-dessus.
+  // Meilleur résultat réel du modèle proposé sur cette coupe (INN vs ZeroMaskCNN si disponible)
+  const proposedEntry = useMemo(() => {
+    if (!liveBenchmarks) return null;
+    const inn = liveBenchmarks['inn-eval'];
+    const zm = liveBenchmarks['zeromask-eval'];
+    if (zm && zm.compressedBytes > 0 && zm.compressedBytes < inn.compressedBytes) {
+      const zmLabel = zm.sourceLabel?.includes('SHUF') ? 'ZeroMaskCNN · byte-shuffle' : 'ZeroMaskCNN';
+      return { ...zm, label: zmLabel, innBytes: inn.compressedBytes };
+    }
+    return { ...inn, label: 'INN (Lossless)', innBytes: inn.compressedBytes };
+  }, [liveBenchmarks]);
 
-  const updateLoss = (id: string, field: keyof LossEpochRow, value: string) => {
-    setLossRows((prev) => prev.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
+  // Synchronise automatiquement les 3 lignes sans perte du tableau dès qu'une image est analysée
+  useEffect(() => {
+    if (!liveBenchmarks || !proposedEntry) return;
+    const fmtPsnr = (v: number) => (!Number.isFinite(v) ? '∞' : v.toFixed(2));
+    const fmtDiff = (v: number) => (v === 0 ? '0' : Number.isInteger(v) ? String(v) : v.toFixed(5));
+    setRows((prev) =>
+      prev.map((row) => {
+        const entry =
+          row.id === 'inn-eval'
+            ? proposedEntry
+            : row.id === 'zip-eval'
+              ? liveBenchmarks['zip-eval']
+              : row.id === 'jp2-eval'
+                ? liveBenchmarks['jp2-eval']
+                : null;
+        if (!entry) return row;
+        return {
+          ...row,
+          reductionPct: entry.reductionPct.toFixed(1),
+          ratio: entry.ratio.toFixed(2),
+          psnrFull: fmtPsnr(entry.psnrFull),
+          psnrBrain: fmtPsnr(entry.psnrBrain),
+          ssimFull: entry.ssimFull.toFixed(4),
+          ssimBrain: entry.ssimBrain.toFixed(4),
+          maxDiff: fmtDiff(entry.maxDiff),
+        };
+      })
+    );
+  }, [liveBenchmarks, proposedEntry]);
+
+  const updateRow = (id: string, field: keyof EvalRow, value: string) => {
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
   };
 
-  const addEpoch = () => {
-    const nextNum = lossRows.length + 1;
-    setLossRows((prev) => [
-      ...prev,
-      { id: `ep-${Date.now()}`, epoch: `Époque ${nextNum}`, trainLoss: '', valLoss: '' },
-    ]);
-  };
-
-  const removeEpoch = (id: string) => {
-    setLossRows((prev) => (prev.length > 1 ? prev.filter((r) => r.id !== id) : prev));
-  };
-
-  const updateModelRow = (id: string, field: keyof ModelResultRow, value: string) => {
-    setModelRows((prev) => prev.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
-  };
-
-  const resetAll = () => {
-    setLossRows(DEFAULT_LOSS_ROWS);
-    setModelRows(DEFAULT_MODEL_RESULTS);
-    fetchTrainingHistory(true);
+  const handleReset = () => {
+    setRows(DEFAULT_EVAL_ROWS);
+    setDriveImportSource(null);
   };
 
   const exportCsv = () => {
     const header = [
-      'Approche',
-      'Images',
-      'Taille originale',
-      'Taille compressée',
-      'Réduction (%)',
+      'Methode',
+      'Categorie',
+      'Reduction (%)',
       'Rapport',
+      'PSNR entier (dB)',
+      'PSNR cerveau (dB)',
+      'SSIM entier',
+      'SSIM cerveau',
       'Diff max',
-      'Modèle inclus',
     ];
     const lines = [
       header.join(';'),
-      ...modelRows.map((r) =>
+      ...rows.map((r) =>
         [
-          r.name,
-          r.imagesTested,
-          r.originalSize,
-          r.compressedSize,
+          r.method,
+          r.category,
           r.reductionPct,
           r.ratio,
+          r.psnrFull,
+          r.psnrBrain,
+          r.ssimFull,
+          r.ssimBrain,
           r.maxDiff,
-          r.modelIncluded,
         ].join(';')
       ),
     ];
@@ -183,54 +165,174 @@ export function ResultsSection({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'resultats_modele.csv';
+    link.download = 'evaluation_test.csv';
     document.body.appendChild(link);
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
   };
 
-  const parsedLossData = useMemo(
-    () =>
-      lossRows
-        .map((r) => {
-          const t = parseFloat(r.trainLoss.replace(',', '.'));
-          const v = parseFloat(r.valLoss.replace(',', '.'));
-          return {
-            epoch: r.epoch,
-            train: Number.isFinite(t) ? t : null,
-            val: Number.isFinite(v) ? v : null,
-          };
-        })
-        .filter((d) => d.train !== null || d.val !== null),
-    [lossRows]
-  );
+  const bppByRowId = useMemo(() => {
+    if (!liveBenchmarks || !proposedEntry) return null;
+    const pixels = proposedEntry.rawBytes / 4; // float32 = 4 octets/px
+    const calc = (bytes: number) => (pixels > 0 ? (bytes * 8) / pixels : 0);
+    return {
+      'inn-eval': calc(proposedEntry.compressedBytes),
+      'zip-eval': calc(liveBenchmarks['zip-eval'].compressedBytes),
+      'jp2-eval': calc(liveBenchmarks['jp2-eval'].compressedBytes),
+    } as Record<string, number>;
+  }, [liveBenchmarks, proposedEntry]);
 
-  const liveMseChartData = useMemo(
-    () =>
-      [...sessionHistory]
-        .reverse()
-        .map((item, idx) => ({
-          epoch: `Img ${idx + 1}`,
-          train: item.mse,
-          val: null,
-        })),
-    [sessionHistory]
-  );
+  const chartData = useMemo(() => {
+    if (activeMetric === 'bpp') {
+      if (!bppByRowId) return [];
+      return rows
+        .map((r) => ({ method: r.method, value: Number((bppByRowId[r.id] ?? 0).toFixed(2)) }))
+        .filter((d) => Number.isFinite(d.value) && d.value > 0);
+    }
+    return rows
+      .map((r) => {
+        const parsed = parseFloat(r[activeMetric].replace(',', '.').replace('%', ''));
+        return { method: r.method, value: Number.isFinite(parsed) ? parsed : null };
+      })
+      .filter((d): d is { method: string; value: number } => d.value !== null);
+  }, [rows, activeMetric, bppByRowId]);
 
-  const usingLiveMseFallback = parsedLossData.length === 0 && liveMseChartData.length > 0;
-  const activeLossChartData = usingLiveMseFallback ? liveMseChartData : parsedLossData;
+  const infiniteMethods = useMemo(() => {
+    if (activeMetric !== 'psnrBrain' && activeMetric !== 'psnrFull') return [];
+    return rows.filter((r) => r[activeMetric].trim() === '∞').map((r) => r.method);
+  }, [rows, activeMetric]);
 
-  const parsedReductionData = useMemo(
-    () =>
-      modelRows
-        .map((r) => {
-          const val = parseFloat(r.reductionPct.replace(',', '.').replace('%', ''));
-          return { name: r.name, reduction: Number.isFinite(val) ? val : null };
-        })
-        .filter((d): d is { name: string; reduction: number } => d.reduction !== null),
-    [modelRows]
-  );
+  const modelProofs = useMemo(() => {
+    if (!liveBenchmarks || !proposedEntry) return null;
+    const rawBytes = Math.max(1, proposedEntry.rawBytes);
+    const pixels = Math.max(1, rawBytes / 4);
+    const zip = liveBenchmarks['zip-eval'];
+    const jp2 = liveBenchmarks['jp2-eval'];
+
+    const fmtBytes = (b: number) => `${Math.round(b).toLocaleString('fr-FR')} o`;
+    const fmtPct = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1).replace('.', ',')} %`;
+    const fmtBpp = (b: number) => `${((b * 8) / pixels).toFixed(2).replace('.', ',')} bpp`;
+
+    const savedVsRaw = rawBytes - proposedEntry.compressedBytes;
+    const savedVsJp2 = jp2.compressedBytes - proposedEntry.compressedBytes;
+    const pctVsJp2 = jp2.compressedBytes > 0 ? (savedVsJp2 / jp2.compressedBytes) * 100 : 0;
+
+    const savedVsZip = zip.compressedBytes - proposedEntry.compressedBytes;
+    const pctVsZip = zip.compressedBytes > 0 ? (savedVsZip / zip.compressedBytes) * 100 : 0;
+
+    const isExact = (proposedEntry.exactBitwise ?? true) && proposedEntry.maxDiff === 0;
+
+    const comparisonBars = [
+      {
+        id: 'proposed',
+        label: 'INN + ZeroMask',
+        detail: proposedEntry.label,
+        bytes: proposedEntry.compressedBytes,
+        reductionPct: proposedEntry.reductionPct,
+        bpp: fmtBpp(proposedEntry.compressedBytes),
+        isOurs: true,
+      },
+      {
+        id: 'zip',
+        label: 'ZIP / DEFLATE',
+        detail: 'Sans perte générique',
+        bytes: zip.compressedBytes,
+        reductionPct: zip.reductionPct,
+        bpp: fmtBpp(zip.compressedBytes),
+        isOurs: false,
+      },
+      {
+        id: 'jp2',
+        label: 'JPEG2000 Lossless',
+        detail: 'Standard médical sans perte',
+        bytes: jp2.compressedBytes,
+        reductionPct: jp2.reductionPct,
+        bpp: fmtBpp(jp2.compressedBytes),
+        isOurs: false,
+      },
+    ];
+
+    const maxBytes = Math.max(...comparisonBars.map((b) => b.bytes), 1);
+
+    const proofs = [
+      {
+        id: 'raw',
+        title: `Économie de stockage : ${fmtBytes(savedVsRaw)}`,
+        subtitle: `Passe de ${fmtBytes(rawBytes)} à ${fmtBytes(proposedEntry.compressedBytes)} (${proposedEntry.reductionPct.toFixed(1).replace('.', ',')} % · ${proposedEntry.ratio.toFixed(2).replace('.', ',')}:1)`,
+        badge: `${fmtBpp(proposedEntry.compressedBytes)}`,
+        tone: 'good' as const,
+      },
+      {
+        id: 'jp2',
+        title:
+          savedVsJp2 > 0
+            ? `Bat JPEG2000 Lossless de ${fmtPct(pctVsJp2)}`
+            : savedVsJp2 === 0
+              ? 'À égalité avec JPEG2000 Lossless'
+              : `Écart vs JPEG2000 : ${fmtBytes(Math.abs(savedVsJp2))}`,
+        subtitle:
+          savedVsJp2 >= 0
+            ? `${fmtBytes(savedVsJp2)} gagnés sur le standard médical sans perte`
+            : `${fmtBytes(proposedEntry.compressedBytes)} contre ${fmtBytes(jp2.compressedBytes)}`,
+        badge: savedVsJp2 >= 0 ? 'Meilleur' : 'Comparé',
+        tone: savedVsJp2 >= 0 ? ('good' as const) : ('neutral' as const),
+      },
+      {
+        id: 'zip',
+        title:
+          savedVsZip > 0
+            ? `Bat ZIP / DEFLATE de ${fmtPct(pctVsZip)}`
+            : `Face à ZIP / DEFLATE : ${fmtPct(pctVsZip)}`,
+        subtitle:
+          savedVsZip >= 0
+            ? `${fmtBytes(savedVsZip)} économisés face à ZIP (même base float32)`
+            : `Votre modèle : ${fmtBytes(proposedEntry.compressedBytes)} · ZIP : ${fmtBytes(zip.compressedBytes)}`,
+        badge: savedVsZip >= 0 ? 'Meilleur' : 'Proche',
+        tone: savedVsZip >= 0 ? ('good' as const) : ('neutral' as const),
+      },
+      {
+        id: 'lossless',
+        title: isExact
+          ? 'Intégrité sans perte vérifiée'
+          : `Écart détecté : ${proposedEntry.maxDiff}`,
+        subtitle: isExact
+          ? 'PSNR ∞ · SSIM 1,0000 · diff max 0 — comparaison 100 % sans perte'
+          : 'Vérifiez la reconstruction bit-à-bit sur cette coupe.',
+        badge: isExact ? 'Exact' : 'Vérif.',
+        tone: isExact ? ('good' as const) : ('neutral' as const),
+      },
+    ];
+
+    return {
+      savedVsJp2,
+      pctVsJp2,
+      savedVsZip,
+      pctVsZip,
+      isExact,
+      maxDiff: proposedEntry.maxDiff,
+      comparisonBars,
+      maxBytes,
+      proofs,
+      proposedBpp: (proposedEntry.compressedBytes * 8) / pixels,
+    };
+  }, [liveBenchmarks, proposedEntry]);
+
+  const metricLabel: Record<ChartMetric, string> = {
+    reductionPct: 'Réduction (%)',
+    psnrBrain: 'PSNR cerveau (dB)',
+    psnrFull: 'PSNR entier (dB)',
+    ssimBrain: 'SSIM cerveau',
+    bpp: 'bits / pixel',
+  };
+
+  const metricUnit: Record<ChartMetric, string> = {
+    reductionPct: ' %',
+    psnrBrain: ' dB',
+    psnrFull: ' dB',
+    ssimBrain: '',
+    bpp: ' bpp',
+  };
 
   const gridColor = isDark ? 'rgba(196,181,253,0.12)' : '#E2E8F0';
   const axisColor = isDark ? '#A5B4FC' : '#475569';
@@ -247,26 +349,40 @@ export function ResultsSection({
       {/* Header directly on the background — NO card around it */}
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 py-1">
         <div className="space-y-2 max-w-2xl">
-          <p className="text-[11px] font-mono uppercase tracking-wider text-violet-600 dark:text-violet-300">
-            Expérimentations IXI-T1 · Données réelles d’entraînement
+          <p className="text-[11px] font-mono uppercase tracking-wider text-teal-600 dark:text-teal-300">
+            Évaluation 100 % sans perte · Preuves en direct
           </p>
           <h1 className="font-display text-3xl sm:text-4xl font-medium tracking-tight text-slate-900 dark:text-white">
-            Résultats du modèle
+            Évaluation &amp; comparaison
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            Suivi d’entraînement INN, performances ZeroMaskCNN (poids inclus et temps mesurés),
-            étude d’ablation du masque de correction et preuve à grande échelle sur 128 432 images.
+            Comparaison automatique strictement sans perte de{' '}
+            <span className="font-semibold">INN + ZeroMask (Lossless)</span> face à{' '}
+            <span className="font-semibold">ZIP / DEFLATE</span> et{' '}
+            <span className="font-semibold">JPEG2000 Lossless</span> (PSNR, SSIM masque cerveau{' '}
+            <span className="font-mono">img &gt; 0.05</span> et débit{' '}
+            <span className="font-mono">bits/pixel</span>).
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenDrive && (
+            <button
+              type="button"
+              onClick={onOpenDrive}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-teal-500/40 bg-teal-500/10 text-teal-700 dark:text-teal-200 hover:bg-teal-500/20 cursor-pointer whitespace-nowrap"
+            >
+              <HardDrive className="w-3.5 h-3.5" />
+              Google Drive
+            </button>
+          )}
           <button
             type="button"
-            onClick={resetAll}
+            onClick={handleReset}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-white/20 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08] cursor-pointer whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Réinitialiser
+            Vider
           </button>
           <button
             type="button"
@@ -279,339 +395,177 @@ export function ResultsSection({
         </div>
       </header>
 
-      {/* Live summary directly from Studio uploads */}
-      {liveSummary && (
-        <section className="glass-panel rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-0.5">
-            <div className="text-[11px] font-mono uppercase tracking-wider text-teal-600 dark:text-teal-300">
-              Synchronisé automatiquement avec le Studio
+      {/* Live Model Advantage KPIs */}
+      {modelProofs && proposedEntry && (
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="glass-panel rounded-xl p-5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
+              <span className="text-xs font-medium">Gain vs JPEG2000 Lossless</span>
+              <TrendingUp className="w-4 h-4 stroke-[1.6] text-teal-600 dark:text-teal-300 shrink-0" />
             </div>
-            <div className="text-sm font-medium text-slate-900 dark:text-white">
-              {liveSummary.count} image{liveSummary.count > 1 ? 's' : ''} testée{liveSummary.count > 1 ? 's' : ''}
-              {latestFileName ? ` · dernière : ${latestFileName}` : ''}
+            <div className="flex items-baseline justify-between gap-2">
+              <span
+                className={`text-xl font-mono font-semibold tabular-nums ${
+                  modelProofs.savedVsJp2 >= 0
+                    ? 'text-teal-700 dark:text-teal-300'
+                    : 'text-slate-900 dark:text-white'
+                }`}
+              >
+                {modelProofs.savedVsJp2 >= 0 ? '+' : ''}
+                {modelProofs.pctVsJp2.toFixed(1).replace('.', ',')} %
+              </span>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                {modelProofs.savedVsJp2 >= 0 ? '-' : '+'}
+                {Math.abs(Math.round(modelProofs.savedVsJp2)).toLocaleString('fr-FR')} o
+              </span>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-6 font-mono text-xs tabular-nums">
-            <div>
-              <div className="text-slate-500 dark:text-slate-400">Réduction moy.</div>
-              <div className="text-sm font-semibold text-violet-700 dark:text-violet-300">
-                {liveSummary.avgRed.toFixed(1).replace('.', ',')} %
-              </div>
+
+          <div className="glass-panel rounded-xl p-5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
+              <span className="text-xs font-medium">Intégrité sans perte</span>
+              <ShieldCheck className="w-4 h-4 stroke-[1.6] text-teal-600 dark:text-teal-300 shrink-0" />
             </div>
-            <div>
-              <div className="text-slate-500 dark:text-slate-400">Rapport moy.</div>
-              <div className="text-sm font-semibold text-slate-900 dark:text-white">
-                {liveSummary.avgRatio.toFixed(2).replace('.', ',')}:1
-              </div>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xl font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300">
+                {modelProofs.isExact ? '0 bit perdu' : `diff ${modelProofs.maxDiff}`}
+              </span>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                {modelProofs.isExact ? 'PSNR ∞ · SSIM 1,0000' : 'Vérification requise'}
+              </span>
             </div>
-            <div>
-              <div className="text-slate-500 dark:text-slate-400">MSE moy.</div>
-              <div className="text-sm font-semibold text-teal-700 dark:text-teal-300">
-                {liveSummary.avgMse === 0 ? '0,0000' : liveSummary.avgMse.toFixed(5)}
-              </div>
+          </div>
+
+          <div className="glass-panel rounded-xl p-5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
+              <span className="text-xs font-medium">Débit INN + ZeroMask</span>
+              <Award className="w-4 h-4 stroke-[1.6] text-violet-600 dark:text-violet-300 shrink-0" />
+            </div>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xl font-mono font-semibold tabular-nums text-violet-700 dark:text-violet-300">
+                {modelProofs.proposedBpp.toFixed(2).replace('.', ',')} bpp
+              </span>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                {proposedEntry.compressedBytes.toLocaleString('fr-FR')} o · {proposedEntry.label}
+              </span>
             </div>
           </div>
         </section>
       )}
 
-      {/* Key Experiment Highlights (beyond raw compression/reconstruction) */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="glass-panel rounded-xl p-5 space-y-1.5">
-          <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-            <span className="text-xs font-medium">Test Loss INN</span>
-            <Layers className="w-4 h-4 stroke-[1.5] text-violet-600 dark:text-violet-300 shrink-0" />
-          </div>
-          <div className="text-xl font-mono font-semibold tabular-nums text-violet-700 dark:text-violet-300">
-            {INN_TEST_LOSS}
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            Prédicteur · 3 époques · MSE
-          </div>
-        </div>
-
-        <div className="glass-panel rounded-xl p-5 space-y-1.5">
-          <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-            <span className="text-xs font-medium">ZeroMaskCNN</span>
-            <Cpu className="w-4 h-4 stroke-[1.5] text-teal-600 dark:text-teal-300 shrink-0" />
-          </div>
-          <div className="text-xl font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300">
-            {ZEROMASK_META.reductionWithModel}
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            Modèle inclus ({ZEROMASK_META.modelSize})
-          </div>
-        </div>
-
-        <div className="glass-panel rounded-xl p-5 space-y-1.5">
-          <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-            <span className="text-xs font-medium">Masque corrigé</span>
-            <Scale className="w-4 h-4 stroke-[1.5] text-slate-400 dark:text-slate-500 shrink-0" />
-          </div>
-          <div className="text-xl font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-            −0,50 %
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            vs +6,19 % CNN seule
-          </div>
-        </div>
-
-        <div className="glass-panel rounded-xl p-5 space-y-1.5">
-          <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-            <span className="text-xs font-medium">Échelle UINT32</span>
-            <ShieldCheck className="w-4 h-4 stroke-[1.5] text-teal-600 dark:text-teal-300 shrink-0" />
-          </div>
-          <div className="text-xl font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-            {UINT32_GLOBAL_PROOF.images}
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            images · {UINT32_GLOBAL_PROOF.accuracy} identiques
-          </div>
-        </div>
-      </section>
-
-      {/* Loss Curves Card */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        <div className="lg:col-span-5 glass-panel rounded-2xl p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Perte de reconstruction (Loss)
-            </h2>
-            <button
-              type="button"
-              onClick={addEpoch}
-              className="inline-flex items-center gap-1 text-xs font-medium text-violet-600 dark:text-violet-300 hover:underline cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Ajouter époque
-            </button>
-          </div>
-
-          <div className="space-y-2">
-            <div className="grid grid-cols-[1fr_1fr_1fr_24px] gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 px-1">
-              <span>Époque</span>
-              <span>Train Loss</span>
-              <span>Val Loss</span>
-              <span />
-            </div>
-            {lossRows.map((row) => (
-              <div key={row.id} className="grid grid-cols-[1fr_1fr_1fr_24px] gap-2 items-center">
-                <input
-                  type="text"
-                  value={row.epoch}
-                  onChange={(e) => updateLoss(row.id, 'epoch', e.target.value)}
-                  className="min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#060714] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-400"
-                />
-                <input
-                  type="text"
-                  value={row.trainLoss}
-                  placeholder="—"
-                  onChange={(e) => updateLoss(row.id, 'trainLoss', e.target.value)}
-                  className="min-w-0 px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#060714] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-violet-400"
-                />
-                <input
-                  type="text"
-                  value={row.valLoss}
-                  placeholder="—"
-                  onChange={(e) => updateLoss(row.id, 'valLoss', e.target.value)}
-                  className="min-w-0 px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#060714] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-violet-400"
-                />
-                <button
-                  type="button"
-                  onClick={() => removeEpoch(row.id)}
-                  disabled={lossRows.length <= 1}
-                  aria-label="Supprimer l'époque"
-                  className="p-1 text-slate-400 hover:text-rose-400 disabled:opacity-25 cursor-pointer disabled:cursor-default"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="lg:col-span-7 glass-panel rounded-2xl p-6 flex flex-col justify-between space-y-4">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              {usingLiveMseFallback
-                ? 'Perte de reconstruction MSE (images testées)'
-                : 'Évolution de la perte INN (Train / Validation)'}
-            </h2>
-            {usingLiveMseFallback ? (
-              <span className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
-                Direct · Studio (saisissez vos époques pour remplacer)
+      {/* Evaluation Matrix */}
+      <section className="glass-panel rounded-2xl p-6 space-y-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+            Tableau d’évaluation (éditable)
+          </h2>
+          <div className="flex flex-wrap items-center gap-3">
+            {driveImportSource && (
+              <span className="text-[11px] font-mono text-violet-600 dark:text-violet-300">
+                Drive : {driveImportSource}
               </span>
-            ) : (
-              <span className="text-[11px] font-mono text-violet-600 dark:text-violet-300 tabular-nums">
-                Test loss prédicteur : {INN_TEST_LOSS}
+            )}
+            {latestFileName && proposedEntry && (
+              <span className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
+                Synchronisé : {latestFileName} · base float32 (
+                {proposedEntry.rawBytes.toLocaleString('fr-FR')} o)
               </span>
             )}
           </div>
-          {activeLossChartData.length === 0 ? (
-            <div className="h-56 flex items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-white/15 text-sm text-slate-500 dark:text-slate-400 text-center px-6">
-              Importez une image dans le Studio ou entrez vos valeurs de Train Loss / Val Loss pour tracer la courbe.
-            </div>
-          ) : (
-            <div className="h-56 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={activeLossChartData} margin={{ top: 10, right: 20, left: 6, bottom: 4 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                  <XAxis
-                    dataKey="epoch"
-                    tick={{ fill: axisColor, fontSize: 12 }}
-                    axisLine={{ stroke: gridColor }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tick={{ fill: axisColor, fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={62}
-                    domain={usingLiveMseFallback ? ['auto', 'auto'] : ['dataMin - 0.0001', 'dataMax + 0.0001']}
-                    tickFormatter={(v: number) => v.toFixed(4)}
-                  />
-                  <Tooltip
-                    contentStyle={tooltipStyle}
-                    formatter={(v: unknown) => [Number(v).toFixed(8), 'Loss MSE']}
-                  />
-                  <Legend wrapperStyle={{ fontSize: '12px' }} />
-                  <Line
-                    type="monotone"
-                    dataKey="train"
-                    name={usingLiveMseFallback ? 'Perte MSE (reconstruction)' : 'Train Loss'}
-                    stroke={isDark ? '#A78BFA' : '#6D28D9'}
-                    strokeWidth={2.5}
-                    dot={{ r: 4 }}
-                    connectNulls
-                  />
-                  {!usingLiveMseFallback && (
-                    <Line
-                      type="monotone"
-                      dataKey="val"
-                      name="Validation Loss"
-                      stroke={isDark ? '#2DD4BF' : '#0D9488'}
-                      strokeWidth={2.5}
-                      strokeDasharray="6 3"
-                      dot={{ r: 4 }}
-                      connectNulls
-                    />
-                  )}
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          )}
         </div>
-      </section>
-
-      {/* Model Results Table + Bar Chart */}
-      <section className="glass-panel rounded-2xl p-6 space-y-5">
-        <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-          Comparaison des taux de compression &amp; fidélité
-        </h2>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left border-collapse min-w-[780px]">
+          <table className="w-full text-sm text-left border-collapse min-w-[820px]">
             <thead>
               <tr className="border-b border-slate-200 dark:border-white/10 text-xs font-medium text-slate-500 dark:text-slate-400">
-                <th className="py-3 pr-3">Approche</th>
-                <th className="py-3 px-2">Images</th>
-                <th className="py-3 px-2">Taille originale</th>
-                <th className="py-3 px-2">Taille compressée</th>
+                <th className="py-3 pr-3">Méthode</th>
                 <th className="py-3 px-2">Réduction (%)</th>
                 <th className="py-3 px-2">Rapport</th>
-                <th className="py-3 px-2">Diff max</th>
-                <th className="py-3 pl-2">Modèle inclus</th>
+                <th className="py-3 px-2">PSNR entier</th>
+                <th className="py-3 px-2">PSNR cerveau</th>
+                <th className="py-3 px-2">SSIM entier</th>
+                <th className="py-3 px-2">SSIM cerveau</th>
+                <th className="py-3 pl-2">Diff max</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-              {modelRows.map((row) => (
+              {rows.map((row) => (
                 <tr key={row.id}>
-                  <td className="py-2.5 pr-3 font-medium text-slate-900 dark:text-white whitespace-nowrap">
-                    {row.name}
+                  <td className="py-2.5 pr-3">
+                    <div className="font-medium text-slate-900 dark:text-white whitespace-nowrap">
+                      {row.method}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {row.id === 'inn-eval' && proposedEntry
+                        ? `${row.category} · ${proposedEntry.label}`
+                        : row.category}
+                    </div>
                   </td>
-                  <td className="py-2.5 px-2">
-                    <input
-                      type="text"
-                      value={row.imagesTested}
-                      placeholder="—"
-                      onChange={(e) => updateModelRow(row.id, 'imagesTested', e.target.value)}
-                      className="w-24 px-2 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#060714] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-400"
-                    />
-                  </td>
-                  <td className="py-2.5 px-2">
-                    <input
-                      type="text"
-                      value={row.originalSize}
-                      placeholder="—"
-                      onChange={(e) => updateModelRow(row.id, 'originalSize', e.target.value)}
-                      className="w-28 px-2 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#060714] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-400"
-                    />
-                  </td>
-                  <td className="py-2.5 px-2">
-                    <input
-                      type="text"
-                      value={row.compressedSize}
-                      placeholder="—"
-                      onChange={(e) => updateModelRow(row.id, 'compressedSize', e.target.value)}
-                      className="w-28 px-2 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#060714] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-400"
-                    />
-                  </td>
-                  <td className="py-2.5 px-2">
-                    <input
-                      type="text"
-                      value={row.reductionPct}
-                      placeholder="—"
-                      onChange={(e) => updateModelRow(row.id, 'reductionPct', e.target.value)}
-                      className="w-20 px-2 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#060714] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-400"
-                    />
-                  </td>
-                  <td className="py-2.5 px-2">
-                    <input
-                      type="text"
-                      value={row.ratio}
-                      placeholder="—"
-                      onChange={(e) => updateModelRow(row.id, 'ratio', e.target.value)}
-                      className="w-20 px-2 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#060714] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-400"
-                    />
-                  </td>
-                  <td className="py-2.5 px-2">
-                    <input
-                      type="text"
-                      value={row.maxDiff}
-                      placeholder="—"
-                      onChange={(e) => updateModelRow(row.id, 'maxDiff', e.target.value)}
-                      className="w-16 px-2 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#060714] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-400"
-                    />
-                  </td>
-                  <td className="py-2.5 pl-2">
-                    <select
-                      value={row.modelIncluded}
-                      onChange={(e) => updateModelRow(row.id, 'modelIncluded', e.target.value)}
-                      className="px-2 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#060714] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-violet-400"
-                    >
-                      <option value="Oui">Oui</option>
-                      <option value="Non">Non</option>
-                      <option value="N/A">N/A</option>
-                    </select>
-                  </td>
+                  {(
+                    [
+                      'reductionPct',
+                      'ratio',
+                      'psnrFull',
+                      'psnrBrain',
+                      'ssimFull',
+                      'ssimBrain',
+                      'maxDiff',
+                    ] as const
+                  ).map((field) => (
+                    <td key={field} className="py-2.5 px-2">
+                      <input
+                        type="text"
+                        value={row[field]}
+                        placeholder="—"
+                        onChange={(e) => updateRow(row.id, field, e.target.value)}
+                        className="w-20 px-2 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#060714] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-violet-400"
+                      />
+                    </td>
+                  ))}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+      </section>
 
-        <div className="pt-2">
-          {parsedReductionData.length === 0 ? (
-            <div className="h-44 flex items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-white/15 text-sm text-slate-500 dark:text-slate-400 text-center px-6">
-              Renseignez la colonne « Réduction (%) » pour tracer le graphique.
+      {/* Evaluation Chart + Live Proof of Model Efficiency */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        <div className="lg:col-span-7 glass-panel rounded-2xl p-6 space-y-5 flex flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              Graphique d’évaluation
+            </h2>
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-[#060714] rounded-lg border border-slate-200 dark:border-white/10">
+              {(['reductionPct', 'bpp', 'psnrBrain', 'psnrFull', 'ssimBrain'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setActiveMetric(m)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    activeMetric === m
+                      ? 'bg-slate-900 dark:bg-violet-500 text-white'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {metricLabel[m]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {chartData.length === 0 ? (
+            <div className="flex-1 min-h-[220px] flex items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-white/15 text-sm text-slate-500 dark:text-slate-400 text-center px-6">
+              Importez une image dans le Studio pour tracer « {metricLabel[activeMetric]} ».
             </div>
           ) : (
-            <div className="h-56 w-full">
+            <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={parsedReductionData} margin={{ top: 10, right: 20, left: 0, bottom: 4 }}>
+                <BarChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                   <XAxis
-                    dataKey="name"
-                    tick={{ fill: axisColor, fontSize: 12 }}
+                    dataKey="method"
+                    tick={{ fill: axisColor, fontSize: 11 }}
                     axisLine={{ stroke: gridColor }}
                     tickLine={false}
                   />
@@ -619,22 +573,24 @@ export function ResultsSection({
                     tick={{ fill: axisColor, fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
-                    unit=" %"
-                    width={52}
+                    width={54}
                   />
                   <Tooltip
                     cursor={{ fill: isDark ? 'rgba(167,139,250,0.08)' : 'rgba(15,23,42,0.04)' }}
                     contentStyle={tooltipStyle}
-                    formatter={(v: unknown) => [`${Number(v).toFixed(2).replace('.', ',')} %`, 'Réduction']}
+                    formatter={(v: unknown) => [
+                      `${Number(v).toLocaleString('fr-FR')}${metricUnit[activeMetric]}`,
+                      metricLabel[activeMetric],
+                    ]}
                   />
-                  <Bar dataKey="reduction" radius={[8, 8, 0, 0]} maxBarSize={72}>
-                    {parsedReductionData.map((entry, idx) => (
+                  <Bar dataKey="value" radius={[8, 8, 0, 0]} maxBarSize={68}>
+                    {chartData.map((entry, idx) => (
                       <Cell
-                        key={entry.name}
+                        key={entry.method}
                         fill={
                           isDark
-                            ? ['#8B5CF6', '#2DD4BF', '#6366F1'][idx % 3]
-                            : ['#6D28D9', '#0D9488', '#4F46E5'][idx % 3]
+                            ? ['#8B5CF6', '#2DD4BF', '#60A5FA'][idx % 3]
+                            : ['#6D28D9', '#0D9488', '#2563EB'][idx % 3]
                         }
                       />
                     ))}
@@ -643,261 +599,107 @@ export function ResultsSection({
               </ResponsiveContainer>
             </div>
           )}
-        </div>
-      </section>
 
-      {/* INN Training Config & ZeroMaskCNN Architecture + Measured Times */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        <div className="lg:col-span-5 glass-panel rounded-2xl p-6 space-y-4">
-          <div className="space-y-0.5">
-            <p className="text-[11px] font-mono uppercase tracking-wider text-violet-600 dark:text-violet-300">
-              Modèle INN
+          {infiniteMethods.length > 0 && (
+            <p className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
+              PSNR = ∞ (sans perte exacte, non borné) : {infiniteMethods.join(' · ')}
             </p>
+          )}
+        </div>
+
+        {/* Live Proofs of Model Effectiveness */}
+        <div className="lg:col-span-5 glass-panel rounded-2xl p-6 space-y-5 flex flex-col">
+          <div className="flex items-baseline justify-between gap-2">
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Configuration d’entraînement
+              Preuves d’efficacité du modèle
             </h2>
+            <span className="text-[11px] font-mono text-violet-600 dark:text-violet-300 whitespace-nowrap">
+              Mesures réelles
+            </span>
           </div>
 
-          <div className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
-            {INN_TRAINING_CONFIG.map((item) => (
-              <div key={item.param} className="py-2.5 flex items-center justify-between gap-4">
-                <span className="text-slate-600 dark:text-slate-400">{item.param}</span>
-                <span className="font-mono font-medium text-slate-900 dark:text-white tabular-nums">
-                  {item.value}
-                </span>
-              </div>
-            ))}
-            <div className="py-2.5 flex items-center justify-between gap-4">
-              <span className="text-slate-600 dark:text-slate-400">Test loss prédicteur</span>
-              <span className="font-mono font-semibold text-violet-700 dark:text-violet-300 tabular-nums">
-                {INN_TEST_LOSS}
-              </span>
+          {!modelProofs ? (
+            <div className="flex-1 min-h-[220px] flex items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-white/15 text-sm text-slate-500 dark:text-slate-400 text-center px-6">
+              Importez une coupe IRM (idéalement <span className="font-mono">.npy</span>) dans le
+              Studio pour afficher les preuves comparatives en direct.
             </div>
-          </div>
-
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed pt-1">
-            Vérification sur 19 551 images : 19 551 identiques, 0 différence max. Les poids du
-            modèle INN ne sont pas inclus dans la mesure ZIP de 47,51 %.
-          </p>
-        </div>
-
-        <div className="lg:col-span-7 glass-panel rounded-2xl p-6 space-y-5 flex flex-col justify-between">
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div className="space-y-0.5">
-                <p className="text-[11px] font-mono uppercase tracking-wider text-teal-600 dark:text-teal-300">
-                  ZeroMaskCNN · {ZEROMASK_META.params} paramètres
-                </p>
-                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Architecture &amp; coût d’exécution ({ZEROMASK_META.imagesEvaluated} images)
-                </h2>
-              </div>
-              <span className="text-xs font-mono text-teal-700 dark:text-teal-300 tabular-nums">
-                Poids : {ZEROMASK_META.modelSize}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 divide-y sm:divide-y-0 text-xs">
-              <div className="divide-y divide-slate-100 dark:divide-white/5">
-                {ZEROMASK_ARCH_LAYERS.slice(0, 3).map((l) => (
-                  <div key={l.layer} className="py-2 flex items-center justify-between gap-2">
-                    <span className="font-mono text-slate-500 dark:text-slate-400">{l.layer}</span>
-                    <span className="text-slate-900 dark:text-slate-100 text-right">{l.op}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="divide-y divide-slate-100 dark:divide-white/5">
-                {ZEROMASK_ARCH_LAYERS.slice(3).map((l) => (
-                  <div key={l.layer} className="py-2 flex items-center justify-between gap-2">
-                    <span className="font-mono text-slate-500 dark:text-slate-400">{l.layer}</span>
-                    <span className="text-slate-900 dark:text-slate-100 text-right">{l.op}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-200 dark:border-white/10">
-            <div className="space-y-0.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">Données seules</div>
-              <div className="text-xs font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                {ZEROMASK_META.compressedDataOnly}
-              </div>
-            </div>
-            <div className="space-y-0.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">Modèle inclus</div>
-              <div className="text-xs font-mono font-semibold text-teal-700 dark:text-teal-300 tabular-nums">
-                {ZEROMASK_META.compressedWithModel}
-              </div>
-            </div>
-            <div className="space-y-0.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
-                <Timer className="w-3 h-3" /> Encodage
-              </div>
-              <div className="text-xs font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                {ZEROMASK_META.encodeTime}
-              </div>
-            </div>
-            <div className="space-y-0.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
-                <Timer className="w-3 h-3" /> Décodage + vérif.
-              </div>
-              <div className="text-xs font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                {ZEROMASK_META.decodeTime}
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Ablation Study: Baseline vs CNN seule vs CNN corrigé */}
-      <section className="glass-panel rounded-2xl p-6 space-y-5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="space-y-0.5">
-            <p className="text-[11px] font-mono uppercase tracking-wider text-violet-600 dark:text-violet-300">
-              Étude d’ablation · {ABLATION_META.images} images ({ABLATION_META.batches} batches)
-            </p>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Impact du masque de correction (au-delà de la simple compression)
-            </h2>
-          </div>
-          <span className="text-xs font-mono text-teal-700 dark:text-teal-300">
-            CNN corrigé : meilleur compromis (−0,50 % vs baseline)
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-          <div className="lg:col-span-7 h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={ABLATION_RESULTS}
-                margin={{ top: 10, right: 16, left: 8, bottom: 4 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                <XAxis
-                  dataKey="label"
-                  tick={{ fill: axisColor, fontSize: 12 }}
-                  axisLine={{ stroke: gridColor }}
-                  tickLine={false}
-                />
-                <YAxis
-                  tick={{ fill: axisColor, fontSize: 11 }}
-                  axisLine={false}
-                  tickLine={false}
-                  width={60}
-                  domain={[205_000_000, 228_000_000]}
-                  tickFormatter={(v: number) => `${(v / 1_000_000).toFixed(0)} Mo`}
-                />
-                <Tooltip
-                  cursor={{ fill: isDark ? 'rgba(167,139,250,0.08)' : 'rgba(15,23,42,0.04)' }}
-                  contentStyle={tooltipStyle}
-                  formatter={(v: unknown) => [
-                    `${Number(v).toLocaleString('fr-FR')} octets`,
-                    'Taille totale',
-                  ]}
-                />
-                <Bar dataKey="bytes" radius={[8, 8, 0, 0]} maxBarSize={76}>
-                  <Cell fill={isDark ? '#64748B' : '#94A3B8'} />
-                  <Cell fill={isDark ? '#F43F5E' : '#E11D48'} />
-                  <Cell fill={isDark ? '#2DD4BF' : '#0D9488'} />
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-
-          <div className="lg:col-span-5 space-y-3">
-            {ABLATION_RESULTS.map((item) => {
-              const isBest = item.id === 'cnn-corrected';
-              const isWorse = item.id === 'cnn-only';
-              return (
-                <div
-                  key={item.id}
-                  className={`rounded-xl p-3.5 border ${
-                    isBest
-                      ? 'border-teal-500/40 bg-teal-500/10'
-                      : isWorse
-                        ? 'border-rose-500/30 bg-rose-500/5'
-                        : 'border-slate-200 dark:border-white/10 bg-slate-50/60 dark:bg-white/[0.03]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-slate-900 dark:text-white">
-                      {item.label}
-                    </span>
-                    <span
-                      className={`text-xs font-mono font-semibold tabular-nums ${
-                        isBest
-                          ? 'text-teal-700 dark:text-teal-300'
-                          : isWorse
-                            ? 'text-rose-600 dark:text-rose-300'
-                            : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      {item.deltaLabel}
-                    </span>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-2 mt-1">
-                    <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                      {item.note}
-                    </span>
-                    <span className="text-xs font-mono text-slate-800 dark:text-slate-200 tabular-nums shrink-0">
-                      {item.bytes.toLocaleString('fr-FR')} o
-                    </span>
-                  </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Visual Size Ranking Bars (shorter = more efficient) */}
+              <div className="space-y-2.5">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Taille finale compressée (plus courte = plus efficace)
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      </section>
+                {modelProofs.comparisonBars.map((bar) => {
+                  const widthPct = Math.max(8, (bar.bytes / modelProofs.maxBytes) * 100);
+                  return (
+                    <div key={bar.id} className="space-y-1">
+                      <div className="flex items-baseline justify-between gap-2 text-[11px]">
+                        <span
+                          className={`truncate ${
+                            bar.isOurs
+                              ? 'font-semibold text-violet-700 dark:text-violet-300'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {bar.label}{' '}
+                          <span className="text-slate-400 dark:text-slate-500 font-normal">
+                            · {bar.detail}
+                          </span>
+                        </span>
+                        <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0">
+                          {bar.bytes.toLocaleString('fr-FR')} o · {bar.reductionPct.toFixed(1).replace('.', ',')}%
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-500 ${
+                            bar.isOurs
+                              ? 'bg-gradient-to-r from-violet-500 to-teal-400'
+                              : 'bg-slate-400 dark:bg-slate-500'
+                          }`}
+                          style={{ width: `${widthPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
 
-      {/* Large-Scale UINT32 Lossless Proof (128 432 images) */}
-      <section className="glass-panel rounded-2xl p-6 space-y-5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="space-y-0.5">
-            <p className="text-[11px] font-mono uppercase tracking-wider text-teal-600 dark:text-teal-300">
-              Validation à grande échelle · UINT32
-            </p>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Test global sans perte sur {UINT32_GLOBAL_PROOF.images} images
-            </h2>
-          </div>
-          <span className="text-xs font-mono text-teal-700 dark:text-teal-300 tabular-nums">
-            {UINT32_GLOBAL_PROOF.identical} / {UINT32_GLOBAL_PROOF.images} identiques · erreur max{' '}
-            {UINT32_GLOBAL_PROOF.maxError}
-          </span>
-        </div>
-
-        <div className="space-y-3">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-600 dark:text-slate-400">Volume original (UINT32)</span>
-              <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                {UINT32_GLOBAL_PROOF.originalSize}
-              </span>
+              {/* Concrete Proof Cards */}
+              <div className="space-y-2.5 pt-1">
+                {modelProofs.proofs.map((proof) => (
+                  <div
+                    key={proof.id}
+                    className={`rounded-xl border p-3 space-y-1 ${
+                      proof.tone === 'good'
+                        ? 'border-teal-400/30 bg-teal-500/10'
+                        : 'border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-[#060714]/70'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {proof.tone === 'good' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-300 shrink-0" />
+                        ) : (
+                          <Award className="w-3.5 h-3.5 text-violet-500 dark:text-violet-300 shrink-0" />
+                        )}
+                        <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                          {proof.title}
+                        </span>
+                      </div>
+                      <span className="text-[10.5px] font-mono whitespace-nowrap text-slate-600 dark:text-slate-300 shrink-0">
+                        {proof.badge}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                      {proof.subtitle}
+                    </p>
+                  </div>
+                ))}
+              </div>
             </div>
-            <div className="h-3 rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden">
-              <div className="h-full w-full rounded-full bg-slate-400 dark:bg-slate-500" />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-600 dark:text-slate-400">Volume compressé sans perte</span>
-              <span className="font-mono font-semibold text-teal-700 dark:text-teal-300 tabular-nums">
-                {UINT32_GLOBAL_PROOF.compressedSize} (−{UINT32_GLOBAL_PROOF.reductionPct} ·{' '}
-                {UINT32_GLOBAL_PROOF.ratio})
-              </span>
-            </div>
-            <div className="h-3 rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-violet-500 to-teal-400"
-                style={{
-                  width: `${(UINT32_GLOBAL_PROOF.compressedGo / UINT32_GLOBAL_PROOF.originalGo) * 100}%`,
-                }}
-              />
-            </div>
-          </div>
+          )}
         </div>
       </section>
     </div>
