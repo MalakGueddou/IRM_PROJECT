@@ -7,6 +7,7 @@ import {
   Database,
   Download,
   Gauge,
+  HardDrive,
   Minimize2,
   RotateCcw,
   ShieldCheck,
@@ -40,6 +41,8 @@ interface StudioSectionProps {
   history: SessionHistoryItem[];
   onHistoryChange: (items: SessionHistoryItem[]) => void;
   onResultComputed: (result: CompressionRunResult, fileName: string) => void;
+  externalFile?: { id: number; file: File } | null;
+  onOpenDrive?: () => void;
 }
 
 const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.trim() || '';
@@ -49,6 +52,8 @@ export function StudioSection({
   history,
   onHistoryChange,
   onResultComputed,
+  externalFile,
+  onOpenDrive,
 }: StudioSectionProps) {
   const [uploadedUrl, setUploadedUrl] = useState<string | null>(null);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
@@ -173,6 +178,12 @@ export function StudioSection({
     setUploadedName(file.name);
   };
 
+  useEffect(() => {
+    if (!externalFile) return;
+    acceptFile(externalFile.file);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalFile?.id]);
+
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) acceptFile(file);
@@ -286,6 +297,11 @@ export function StudioSection({
           <div className="text-xl font-mono font-semibold tabular-nums text-violet-700 dark:text-violet-300 truncate">
             {result ? `${result.compressedBytes.toLocaleString('fr-FR')} o` : '—'}
           </div>
+          {result?.activeModelLabel && (
+            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+              {result.activeModelLabel}
+            </div>
+          )}
         </div>
 
         <div className="glass-panel rounded-xl p-5 space-y-2">
@@ -296,6 +312,11 @@ export function StudioSection({
           <div className="text-xl font-mono font-semibold tabular-nums text-slate-900 dark:text-white truncate">
             {result ? `${result.reductionPct.toFixed(1).replace('.', ',')} %` : '—'}
           </div>
+          {result?.innOnlyBytes !== undefined && result.innOnlyBytes !== result.compressedBytes && (
+            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate tabular-nums">
+              INN seul : {result.innOnlyBytes.toLocaleString('fr-FR')} o
+            </div>
+          )}
         </div>
 
         <div className="glass-panel rounded-xl p-5 space-y-2">
@@ -437,9 +458,18 @@ export function StudioSection({
                 <Download className="w-3.5 h-3.5" />
                 Flux compressé (.bin)
               </button>
+            ) : !uploadedUrl && onOpenDrive ? (
+              <button
+                type="button"
+                onClick={onOpenDrive}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-white/15 bg-white/70 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:border-violet-400/60 hover:bg-violet-500/10 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <HardDrive className="w-3.5 h-3.5 text-violet-600 dark:text-violet-300" />
+                Importer depuis Google Drive
+              </button>
             ) : (
               <span className="text-xs text-slate-400 dark:text-slate-500">
-                Aucune image chargée
+                {uploadedUrl ? (isRunning ? 'Traitement…' : 'Aperçu chargé') : 'Aucune image chargée'}
               </span>
             )}
           </div>
