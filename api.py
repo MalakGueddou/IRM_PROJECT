@@ -404,15 +404,19 @@ async def compress(file: UploadFile = File(...)):
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Erreur du modèle PyTorch : {exc}") from exc
 
+    recon_f32 = reconstructed.detach().cpu().squeeze().numpy().astype(np.float32)
+    diff_bits = int(np.count_nonzero(orig_norm.view(np.uint32) != recon_f32.view(np.uint32)))
     recon_u8 = _to_uint8_array(reconstructed)
-    recon_norm = recon_u8.astype(np.float32) / 255.0
-
     mask = orig_norm > 0.05
-    diff = np.abs(orig_u8.astype(np.int16) - recon_u8.astype(np.int16))
-    mse_full = float(np.mean((orig_norm - recon_norm) ** 2))
-    mse_brain = float(np.mean((orig_norm[mask] - recon_norm[mask]) ** 2)) if np.any(mask) else 0.0
+    diff_f32 = np.abs(orig_norm - recon_f32)
+    max_diff_val = 0 if diff_bits == 0 else float(diff_f32.max())
+    mse_full = 0.0 if diff_bits == 0 else float(np.mean((orig_norm - recon_f32) ** 2))
+    mse_brain = 0.0 if diff_bits == 0 else (float(np.mean((orig_norm[mask] - recon_f32[mask]) ** 2)) if np.any(mask) else 0.0)
     psnr_full = None if mse_full == 0 else float(10 * np.log10(1.0 / mse_full))
     psnr_brain = None if mse_brain == 0 else float(10 * np.log10(1.0 / mse_brain))
+    ssim_full_val = 1.0 if diff_bits == 0 else _ssim_simple(orig_norm, recon_f32)
+    ssim_brain_val = 1.0 if diff_bits == 0 else (_ssim_simple(orig_norm[mask], recon_f32[mask]) if np.any(mask) else 1.0)
+    mean_diff_val = 0.0 if diff_bits == 0 else float(diff_f32.mean())
 
     # Vrai modèle ZeroMaskCNN (.pth) au format IRM-ZEROMASK-ZLIB-v1
     zero_mask_info = None
@@ -430,12 +434,12 @@ async def compress(file: UploadFile = File(...)):
         jp2_buf.seek(0)
         jp2_rec_u8 = np.array(Image.open(jp2_buf).convert("L"), dtype=np.uint8)
         jp2_rec_norm = jp2_rec_u8.astype(np.float32) / 255.0
-        jp2_diff = np.abs(orig_u8.astype(np.int16) - jp2_rec_u8.astype(np.int16))
+        jp2_diff = np.abs(orig_norm - jp2_rec_norm)
         jp2_mse_f = float(np.mean((orig_norm - jp2_rec_norm) ** 2))
         jp2_mse_b = float(np.mean((orig_norm[mask] - jp2_rec_norm[mask]) ** 2)) if np.any(mask) else 0.0
         jp2_info = {
             "compressedBytes": len(jp2_bytes),
-            "maxDiff": int(jp2_diff.max()),
+            "maxDiff": round(float(jp2_diff.max()), 5),
             "psnrFull": None if jp2_mse_f == 0 else float(10 * np.log10(1.0 / jp2_mse_f)),
             "psnrBrain": None if jp2_mse_b == 0 else float(10 * np.log10(1.0 / jp2_mse_b)),
             "ssimFull": _ssim_simple(orig_norm, jp2_rec_norm),
@@ -459,14 +463,16 @@ async def compress(file: UploadFile = File(...)):
         "compressedPayloadB64": base64.b64encode(compressed_bytes_data).decode("ascii"),
         "rawBytes": raw_bytes,
         "compressedBytes": len(compressed_bytes_data),
-        "maxDiff": int(diff.max()),
-        "meanDiff": float(diff.mean()),
+        "maxDiff": max_diff_val,
+        "diffBits": diff_bits,
+        "exactBitwise": diff_bits == 0,
+        "meanDiff": mean_diff_val,
         "mseFull": mse_full,
         "mseBrain": mse_brain,
         "psnrFull": psnr_full,
         "psnrBrain": psnr_brain,
-        "ssimFull": _ssim_simple(orig_norm, recon_norm),
-        "ssimBrain": _ssim_simple(orig_norm[mask], recon_norm[mask]) if np.any(mask) else 1.0,
+        "ssimFull": ssim_full_val,
+        "ssimBrain": ssim_brain_val,
         "brainPixelRatio": float(mask.mean()),
         "encodeMs": float(encode_ms),
         "decodeMs": float(decode_ms),
