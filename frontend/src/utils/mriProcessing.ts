@@ -44,6 +44,7 @@ export interface CompressionRunResult {
     ssimBrain: number;
   } | null;
   zeroMaskBenchmark?: {
+    codec?: string;
     checkpoint: string | null;
     rawBytes: number;
     compressedBytes: number;
@@ -58,6 +59,8 @@ export interface CompressionRunResult {
     compressedBytes: number;
     rawBytes: number;
   } | null;
+  activeModelLabel?: string;
+  innOnlyBytes?: number;
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -474,8 +477,8 @@ interface RemoteCompressResponse {
     ssimFull: number;
     ssimBrain: number;
   } | null;
-  zipFair?: { compressedBytes: number; rawBytes: number } | null;
   zeroMask?: {
+    codec?: string;
     checkpoint: string | null;
     rawBytes: number;
     compressedBytes: number;
@@ -485,6 +488,10 @@ interface RemoteCompressResponse {
     psnrBrain: number | null;
     ssimFull: number;
     ssimBrain: number;
+  } | null;
+  zipFair?: {
+    compressedBytes: number;
+    rawBytes: number;
   } | null;
 }
 
@@ -509,7 +516,10 @@ export async function runRemoteApiCompression(
     throw new Error(detail);
   }
 
-  if (!(response.headers.get('content-type') || '').includes('application/json')) { throw new Error('JSON invalide'); }
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error("L’API Python n’a pas renvoyé de JSON valide. Vérifiez VITE_API_URL et que le serveur uvicorn est démarré.");
+  }
   const data = (await response.json()) as RemoteCompressResponse;
   const originalU8 = new Uint8Array(data.originalU8);
   const reconstructedU8 = new Uint8Array(data.reconstructedU8);
@@ -525,7 +535,19 @@ export async function runRemoteApiCompression(
 
   const compressedPayload = base64ToUint8(data.compressedPayloadB64);
   const rawBytes = data.rawBytes || originalU8.length;
-  const compressedBytes = data.compressedBytes || compressedPayload.byteLength;
+  const innOnlyBytes = data.compressedBytes || compressedPayload.byteLength;
+  const useZeroMask = Boolean(
+    data.zeroMask &&
+      data.zeroMask.exactBitwise &&
+      data.zeroMask.compressedBytes > 0 &&
+      data.zeroMask.compressedBytes < innOnlyBytes
+  );
+  const compressedBytes = useZeroMask && data.zeroMask ? data.zeroMask.compressedBytes : innOnlyBytes;
+  const activeModelLabel = useZeroMask && data.zeroMask
+    ? data.zeroMask.codec?.includes('SHUF')
+      ? 'ZeroMaskCNN · byte-shuffle'
+      : 'ZeroMaskCNN'
+    : 'INN (Lossless)';
   const reductionPct = rawBytes > 0 ? ((rawBytes - compressedBytes) / rawBytes) * 100 : 0;
   const ratio = compressedBytes > 0 ? rawBytes / compressedBytes : 1;
 
@@ -558,6 +580,8 @@ export async function runRemoteApiCompression(
     decodeMs: data.decodeMs,
     encodedPreviewHex: bytesToHexPreview(compressedPayload, 14),
     histogram: buildHistogram(originalU8, 32),
+    activeModelLabel,
+    innOnlyBytes,
     jp2Benchmark: data.jp2
       ? {
           compressedBytes: data.jp2.compressedBytes,
@@ -570,6 +594,7 @@ export async function runRemoteApiCompression(
       : null,
     zeroMaskBenchmark: data.zeroMask
       ? {
+          codec: data.zeroMask.codec,
           checkpoint: data.zeroMask.checkpoint,
           rawBytes: data.zeroMask.rawBytes,
           compressedBytes: data.zeroMask.compressedBytes,
@@ -762,7 +787,7 @@ export function computeMse(a: Float32Array, b: Float32Array): number {
 }
 
 export interface LiveBenchmarkRow {
-  id: 'inn-eval' | 'zeromask-eval' | 'uint32-eval' | 'zip-eval' | 'jpeg-eval' | 'jp2-eval';
+  id: 'inn-eval' | 'zeromask-eval' | 'uint32-eval' | 'zip-eval' | 'jp2-eval';
   compressedBytes: number;
   rawBytes: number;
   reductionPct: number;
@@ -829,6 +854,7 @@ export async function runFairImageBenchmarks(
     originalNorm.byteLength
   );
 
+  // 1. Real ZIP (deflate) on exact float32 tensor bytes (prefer server float32 ZIP for .npy)
   const zipBytes = innResult.zipFairBenchmark
     ? innResult.zipFairBenchmark.compressedBytes
     : (await deflateBytes(rawFloatView)).byteLength;
@@ -863,35 +889,7 @@ export async function runFairImageBenchmarks(
   const uint32Compressed = await deflateBytes(shuffled32);
   const uint32Bytes = uint32Compressed.byteLength;
 
-  // 4. Real JPEG (quality 85) via browser canvas
-  const canvas = document.createElement('canvas');
-  renderArrayToCanvas(canvas, originalU8, size);
-  const jpegUrl = canvas.toDataURL('image/jpeg', 0.85);
-  const jpegB64 = jpegUrl.split(',')[1] ?? '';
-  const jpegPayload = base64ToUint8(jpegB64);
-  const jpegBytes = jpegPayload.byteLength;
-
-  const jImg = await loadImage(jpegUrl);
-  const jCanvas = document.createElement('canvas');
-  jCanvas.width = size;
-  jCanvas.height = size;
-  const jCtx = jCanvas.getContext('2d', { willReadFrequently: true });
-  const jpegNorm = new Float32Array(originalNorm.length);
-  let jpegMaxDiff = 0;
-  if (jCtx) {
-    jCtx.drawImage(jImg, 0, 0, size, size);
-    const jRgba = jCtx.getImageData(0, 0, size, size).data;
-    for (let i = 0; i < originalU8.length; i++) {
-      const g = Math.round(
-        0.299 * jRgba[i * 4] + 0.587 * jRgba[i * 4 + 1] + 0.114 * jRgba[i * 4 + 2]
-      );
-      jpegNorm[i] = g / 255;
-      const d = Math.abs(originalU8[i] - g);
-      if (d > jpegMaxDiff) jpegMaxDiff = d;
-    }
-  }
-
-  // 5. Real JPEG2000 (Pillow OpenJPEG lossless from API when available, else lossless 2D Haar wavelet + deflate)
+  // 4. Real JPEG2000 (Pillow OpenJPEG lossless from API when available, else lossless 2D Haar wavelet + deflate)
   let jp2Row: LiveBenchmarkRow;
   const makeRow = (
     id: LiveBenchmarkRow['id'],
@@ -958,7 +956,9 @@ export async function runFairImageBenchmarks(
           innResult.zeroMaskBenchmark.ssimFull,
           innResult.zeroMaskBenchmark.ssimBrain,
           innResult.zeroMaskBenchmark.maxDiff,
-          innResult.zeroMaskBenchmark.checkpoint || 'ZeroMaskCNN'
+          innResult.zeroMaskBenchmark.codec ||
+            innResult.zeroMaskBenchmark.checkpoint ||
+            'ZeroMaskCNN'
         ),
         exactBitwise: innResult.zeroMaskBenchmark.exactBitwise,
       }
@@ -968,7 +968,7 @@ export async function runFairImageBenchmarks(
     'inn-eval': {
       ...makeRow(
         'inn-eval',
-        innResult.compressedBytes,
+        innResult.innOnlyBytes ?? innResult.compressedBytes,
         innResult.rawBytes,
         innResult.psnrFull,
         innResult.psnrBrain,
@@ -991,16 +991,6 @@ export async function runFairImageBenchmarks(
       0
     ),
     'zip-eval': makeRow('zip-eval', zipBytes, rawFloatBytes, Infinity, Infinity, 1, 1, 0),
-    'jpeg-eval': makeRow(
-      'jpeg-eval',
-      jpegBytes,
-      rawFloatBytes,
-      computePsnr(originalNorm, jpegNorm),
-      computePsnr(originalNorm, jpegNorm, brainMask),
-      computeSsim(originalNorm, jpegNorm, size),
-      computeSsim(originalNorm, jpegNorm, size, brainMask),
-      jpegMaxDiff
-    ),
     'jp2-eval': jp2Row,
   };
 }
