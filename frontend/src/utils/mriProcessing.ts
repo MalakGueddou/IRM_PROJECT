@@ -946,19 +946,22 @@ export async function runFairImageBenchmarks(
     );
   }
 
-  const zmRow = innResult.zeroMaskBenchmark
-    ? makeRow(
-        'zeromask-eval',
-        innResult.zeroMaskBenchmark.compressedBytes,
-        innResult.zeroMaskBenchmark.rawBytes,
-        innResult.zeroMaskBenchmark.psnrFull,
-        innResult.zeroMaskBenchmark.psnrBrain,
-        innResult.zeroMaskBenchmark.ssimFull,
-        innResult.zeroMaskBenchmark.ssimBrain,
-        innResult.zeroMaskBenchmark.maxDiff,
-        innResult.zeroMaskBenchmark.checkpoint || 'ZeroMaskCNN'
-      )
-    : makeRow('zeromask-eval', zmBytes, rawFloatBytes, Infinity, Infinity, 1, 1, 0, 'Mask');
+  const zmRow: LiveBenchmarkRow = innResult.zeroMaskBenchmark
+    ? {
+        ...makeRow(
+          'zeromask-eval',
+          innResult.zeroMaskBenchmark.compressedBytes,
+          innResult.zeroMaskBenchmark.rawBytes,
+          innResult.zeroMaskBenchmark.psnrFull,
+          innResult.zeroMaskBenchmark.psnrBrain,
+          innResult.zeroMaskBenchmark.ssimFull,
+          innResult.zeroMaskBenchmark.ssimBrain,
+          innResult.zeroMaskBenchmark.maxDiff,
+          innResult.zeroMaskBenchmark.checkpoint || 'ZeroMaskCNN'
+        ),
+        exactBitwise: innResult.zeroMaskBenchmark.exactBitwise,
+      }
+    : { ...makeRow('zeromask-eval', zmBytes, rawFloatBytes, Infinity, Infinity, 1, 1, 0, 'Mask'), exactBitwise: true };
 
   return {
     'inn-eval': {

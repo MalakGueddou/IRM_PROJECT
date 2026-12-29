@@ -275,22 +275,22 @@ def _run_zeromask_exact(x: torch.Tensor, orig_norm: np.ndarray, mask: np.ndarray
     orig_np = x.detach().cpu().contiguous().numpy()
     rest_np = restored.detach().cpu().contiguous().numpy()
     diff_bits = int(np.count_nonzero(orig_np.view(np.uint32) != rest_np.view(np.uint32)))
-    rec_u8 = _to_uint8_array(restored)
-    orig_u8 = np.clip(np.rint(orig_norm * 255.0), 0, 255).astype(np.uint8)
-    diff_u8 = np.abs(orig_u8.astype(np.int16) - rec_u8.astype(np.int16))
-    rec_norm = rec_u8.astype(np.float32) / 255.0
-    mse_f = float(np.mean((orig_norm - rec_norm) ** 2))
-    mse_b = float(np.mean((orig_norm[mask] - rec_norm[mask]) ** 2)) if np.any(mask) else 0.0
+    orig_2d = orig_np.squeeze().astype(np.float32)
+    rest_2d = rest_np.squeeze().astype(np.float32)
+    diff_f32 = np.abs(orig_2d - rest_2d)
+    mse_f = 0.0 if diff_bits == 0 else float(np.mean((orig_2d - rest_2d) ** 2))
+    mse_b = 0.0 if diff_bits == 0 else (float(np.mean((orig_2d[mask] - rest_2d[mask]) ** 2)) if np.any(mask) else 0.0)
     return {
         "checkpoint": ZEROMASK_PATH.name if ZEROMASK_PATH else None,
         "rawBytes": raw_bytes,
         "compressedBytes": len(compressed),
-        "maxDiff": int(diff_u8.max()),
+        "maxDiff": 0 if diff_bits == 0 else round(float(diff_f32.max()), 5),
+        "diffBits": diff_bits,
         "exactBitwise": diff_bits == 0,
         "psnrFull": None if mse_f == 0 else float(10 * np.log10(1.0 / mse_f)),
         "psnrBrain": None if mse_b == 0 else float(10 * np.log10(1.0 / mse_b)),
-        "ssimFull": _ssim_simple(orig_norm, rec_norm),
-        "ssimBrain": _ssim_simple(orig_norm[mask], rec_norm[mask]) if np.any(mask) else 1.0,
+        "ssimFull": 1.0 if diff_bits == 0 else _ssim_simple(orig_2d, rest_2d),
+        "ssimBrain": 1.0 if diff_bits == 0 else (_ssim_simple(orig_2d[mask], rest_2d[mask]) if np.any(mask) else 1.0),
         "encodeMs": float(encode_ms),
         "decodeMs": float(decode_ms),
     }

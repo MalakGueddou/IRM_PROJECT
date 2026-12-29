@@ -199,9 +199,9 @@ export function EvaluationSection({
         bppLabel: fmtBpp(zm.compressedBytes),
         diffLabel: fmtDiff(zm.maxDiff),
         psnrLabel: !Number.isFinite(zm.psnrFull) ? '∞' : `${zm.psnrFull.toFixed(2)} dB`,
-        status: !Number.isFinite(zm.psnrFull) && zm.maxDiff === 0 ? 'exact' : 'quantized',
-        statusText: !Number.isFinite(zm.psnrFull) && zm.maxDiff === 0 ? 'Exact bit-à-bit' : 'Arrondi 8 bits',
-        pctWidth: !Number.isFinite(zm.psnrFull) ? 100 : Math.min(98, Math.max(40, zm.ssimFull * 100)),
+        status: (zm.exactBitwise || (!Number.isFinite(zm.psnrFull) && zm.maxDiff === 0)) ? 'exact' : 'quantized',
+        statusText: (zm.exactBitwise || (!Number.isFinite(zm.psnrFull) && zm.maxDiff === 0)) ? 'Exact bit-à-bit' : 'Arrondi 8 bits',
+        pctWidth: (zm.exactBitwise || !Number.isFinite(zm.psnrFull)) ? 100 : Math.min(98, Math.max(40, zm.ssimFull * 100)),
       },
       {
         id: 'zip',
@@ -573,11 +573,11 @@ export function EvaluationSection({
                       />
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-400">
-                      <span>
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[10.5px] tabular-nums text-slate-600 dark:text-slate-400">
+                      <span className="whitespace-nowrap">
                         {item.bytesLabel} · {item.bppLabel}
                       </span>
-                      <span>
+                      <span className="whitespace-nowrap">
                         PSNR <span className="text-slate-900 dark:text-slate-200">{item.psnrLabel}</span>
                         {' · '}diff <span className="text-slate-900 dark:text-slate-200">{item.diffLabel}</span>
                       </span>
