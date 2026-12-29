@@ -23,6 +23,7 @@ import { LiveBenchmarkRow, SessionHistoryItem } from '../utils/mriProcessing';
 
 const LOSS_KEY = 'bmcs_loss_rows_v1';
 const RESULTS_KEY = 'bmcs_model_results_v1';
+const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.trim() || '';
 
 interface ResultsSectionProps {
   isDark: boolean;
@@ -85,7 +86,29 @@ export function ResultsSection({
     return { count, avgRaw, avgComp, avgRed, avgRatio, avgMse, maxDiff };
   }, [sessionHistory]);
 
-  // Synchronise automatiquement les lignes INN & ZeroMask dès qu'une image est testée dans le Studio
+  // Charge automatiquement le vrai historique d'entraînement depuis l'API s'il existe dans le .pth / results/
+  useEffect(() => {
+    if (!CONFIGURED_API_URL) return;
+    let active = true;
+    const hasAnyManual = lossRows.some((r) => r.trainLoss.trim() || r.valLoss.trim());
+    if (hasAnyManual) return;
+
+    fetch(`${CONFIGURED_API_URL.replace(/\/+$/, '')}/training-history`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { epochs?: LossEpochRow[] } | null) => {
+        if (!active || !data?.epochs || data.epochs.length === 0) return;
+        setLossRows(data.epochs);
+      })
+      .catch(() => {
+        // ignore if older api.py without /training-history
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Synchronise automatiquement TOUTES les lignes (INN, ZeroMaskCNN, Test global UINT32) dès qu'une image est testée
   useEffect(() => {
     if (!liveSummary) return;
     setModelRows((prev) =>
@@ -111,6 +134,18 @@ export function ResultsSection({
             reductionPct: `${zm.reductionPct.toFixed(1)} %`,
             ratio: `${zm.ratio.toFixed(2)}:1`,
             maxDiff: String(zm.maxDiff),
+          };
+        }
+        if (row.id === 'uint32' && liveBenchmarks?.['uint32-eval']) {
+          const u32 = liveBenchmarks['uint32-eval'];
+          return {
+            ...row,
+            imagesTested: '1',
+            originalSize: `${u32.rawBytes.toLocaleString('fr-FR')} o`,
+            compressedSize: `${u32.compressedBytes.toLocaleString('fr-FR')} o`,
+            reductionPct: `${u32.reductionPct.toFixed(1)} %`,
+            ratio: `${u32.ratio.toFixed(2)}:1`,
+            maxDiff: String(u32.maxDiff),
           };
         }
         return row;
@@ -195,6 +230,21 @@ export function ResultsSection({
         .filter((d) => d.train !== null || d.val !== null),
     [lossRows]
   );
+
+  const liveMseChartData = useMemo(
+    () =>
+      [...sessionHistory]
+        .reverse()
+        .map((item, idx) => ({
+          epoch: `Img ${idx + 1}`,
+          train: item.mse,
+          val: null,
+        })),
+    [sessionHistory]
+  );
+
+  const usingLiveMseFallback = parsedLossData.length === 0 && liveMseChartData.length > 0;
+  const activeLossChartData = usingLiveMseFallback ? liveMseChartData : parsedLossData;
 
   const parsedReductionData = useMemo(
     () =>
@@ -350,17 +400,26 @@ export function ResultsSection({
         </div>
 
         <div className="lg:col-span-7 glass-panel rounded-2xl p-6 flex flex-col justify-between space-y-4">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-            Évolution de la perte (Train / Validation)
-          </h2>
-          {parsedLossData.length === 0 ? (
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              {usingLiveMseFallback
+                ? 'Perte de reconstruction MSE (images testées)'
+                : 'Évolution de la perte (Train / Validation)'}
+            </h2>
+            {usingLiveMseFallback && (
+              <span className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
+                Direct · Studio (saisissez vos époques pour remplacer)
+              </span>
+            )}
+          </div>
+          {activeLossChartData.length === 0 ? (
             <div className="h-56 flex items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-white/15 text-sm text-slate-500 dark:text-slate-400 text-center px-6">
-              Entrez vos valeurs de Train Loss ou Val Loss pour afficher la courbe.
+              Importez une image dans le Studio ou entrez vos valeurs de Train Loss / Val Loss pour tracer la courbe.
             </div>
           ) : (
             <div className="h-56 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={parsedLossData} margin={{ top: 10, right: 20, left: 4, bottom: 4 }}>
+                <LineChart data={activeLossChartData} margin={{ top: 10, right: 20, left: 4, bottom: 4 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                   <XAxis
                     dataKey="epoch"
@@ -379,22 +438,24 @@ export function ResultsSection({
                   <Line
                     type="monotone"
                     dataKey="train"
-                    name="Train Loss"
+                    name={usingLiveMseFallback ? 'Perte MSE (reconstruction)' : 'Train Loss'}
                     stroke={isDark ? '#A78BFA' : '#6D28D9'}
                     strokeWidth={2.5}
                     dot={{ r: 4 }}
                     connectNulls
                   />
-                  <Line
-                    type="monotone"
-                    dataKey="val"
-                    name="Validation Loss"
-                    stroke={isDark ? '#2DD4BF' : '#0D9488'}
-                    strokeWidth={2.5}
-                    strokeDasharray="6 3"
-                    dot={{ r: 4 }}
-                    connectNulls
-                  />
+                  {!usingLiveMseFallback && (
+                    <Line
+                      type="monotone"
+                      dataKey="val"
+                      name="Validation Loss"
+                      stroke={isDark ? '#2DD4BF' : '#0D9488'}
+                      strokeWidth={2.5}
+                      strokeDasharray="6 3"
+                      dot={{ r: 4 }}
+                      connectNulls
+                    />
+                  )}
                 </LineChart>
               </ResponsiveContainer>
             </div>
