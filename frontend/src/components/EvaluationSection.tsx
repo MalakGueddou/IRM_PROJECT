@@ -80,7 +80,9 @@ export function EvaluationSection({
               ? liveBenchmarks['zip-eval']
               : row.id === 'jpeg-eval'
                 ? liveBenchmarks['jpeg-eval']
-                : null;
+                : row.id === 'jp2-eval'
+                  ? liveBenchmarks['jp2-eval']
+                  : null;
         if (!entry) return row;
         return {
           ...row,
@@ -150,6 +152,11 @@ export function EvaluationSection({
         return { method: r.method, value: Number.isFinite(parsed) ? parsed : null };
       })
       .filter((d): d is { method: string; value: number } => d.value !== null);
+  }, [rows, activeMetric]);
+
+  const infiniteMethods = useMemo(() => {
+    if (activeMetric !== 'psnrBrain' && activeMetric !== 'psnrFull') return [];
+    return rows.filter((r) => r[activeMetric].trim() === '∞').map((r) => r.method);
   }, [rows, activeMetric]);
 
   const metricLabel: Record<ChartMetric, string> = {
@@ -351,6 +358,12 @@ export function EvaluationSection({
                 </BarChart>
               </ResponsiveContainer>
             </div>
+          )}
+
+          {infiniteMethods.length > 0 && (
+            <p className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
+              PSNR = ∞ (sans perte, non borné) : {infiniteMethods.join(' · ')}
+            </p>
           )}
         </div>
 
