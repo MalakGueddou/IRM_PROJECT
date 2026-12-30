@@ -21,7 +21,7 @@ import {
 import { DEFAULT_EVAL_ROWS, EvalRow, ParsedEvalPatch } from '../data/projectData';
 import { LiveBenchmarkRow } from '../utils/mriProcessing';
 
-const EVAL_KEY = 'bmcs_eval_rows_v4';
+const EVAL_KEY = 'bmcs_eval_rows_v5';
 
 type ChartMetric = 'reductionPct' | 'psnrBrain' | 'psnrFull' | 'ssimBrain' | 'bpp';
 
@@ -93,7 +93,11 @@ export function EvaluationSection({
       zm.compressedBytes > 0 &&
       zm.compressedBytes < inn.compressedBytes
     ) {
-      const zmLabel = zm.sourceLabel?.includes('SHUF') ? 'ZeroMaskCNN · byte-shuffle' : 'ZeroMaskCNN';
+      const zmLabel = zm.sourceLabel?.includes('SHUF-LZMA')
+        ? 'ZeroMaskCNN · byte-shuffle + LZMA'
+        : zm.sourceLabel?.includes('SHUF')
+          ? 'ZeroMaskCNN · byte-shuffle'
+          : 'ZeroMaskCNN';
       return { ...zm, label: zmLabel, innBytes: inn.compressedBytes };
     }
     return { ...inn, label: 'INN (Lossless)', innBytes: inn.compressedBytes };
@@ -240,7 +244,7 @@ export function EvaluationSection({
       },
       {
         id: 'zip',
-        label: 'ZIP / DEFLATE',
+        label: 'ZIP',
         detail: 'Sans perte générique',
         bytes: zip.compressedBytes,
         reductionPct: zip.reductionPct,
@@ -296,8 +300,8 @@ export function EvaluationSection({
         id: 'zip',
         title:
           savedVsZip > 0
-            ? `Dépasse ZIP / DEFLATE de ${fmtPct(pctVsZip)}`
-            : `Face à ZIP / DEFLATE : ${fmtPct(pctVsZip)}`,
+            ? `Dépasse ZIP de ${fmtPct(pctVsZip)}`
+            : `Face à ZIP : ${fmtPct(pctVsZip)}`,
         subtitle:
           savedVsZip >= 0
             ? `${fmtBytes(savedVsZip)} gagnés face à ZIP (même base float32 : ${fmtBytes(rawBytes)} → ${fmtBytes(proposedEntry.compressedBytes)}).`
@@ -369,7 +373,7 @@ export function EvaluationSection({
           <p className="text-sm text-slate-600 dark:text-slate-300">
             Comparaison automatique strictement sans perte de{' '}
             <span className="font-semibold">INN + ZeroMask (Lossless)</span> face à{' '}
-            <span className="font-semibold">ZIP / DEFLATE</span> et{' '}
+            <span className="font-semibold">ZIP</span> et{' '}
             <span className="font-semibold">JPEG2000 Lossless</span> (PSNR, SSIM masque cerveau{' '}
             <span className="font-mono">img &gt; 0.05</span> et débit{' '}
             <span className="font-mono">bits/pixel</span>).
