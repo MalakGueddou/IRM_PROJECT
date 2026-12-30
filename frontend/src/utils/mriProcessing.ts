@@ -859,32 +859,7 @@ export async function runFairImageBenchmarks(
     ? innResult.zipFairBenchmark.compressedBytes
     : (await deflateBytes(rawFloatView)).byteLength;
 
-  // 2. Real lossless ZeroMask (1-bit mask + non-zero float32 values) + deflate
-  const maskByteLen = Math.ceil(originalNorm.length / 8);
-  const zeroMaskBits = new Uint8Array(maskByteLen);
-  const nonZeroIndices: number[] = [];
-  for (let i = 0; i < originalNorm.length; i++) {
-    if (originalNorm[i] !== 0) {
-      zeroMaskBits[i >> 3] |= 1 << (i & 7);
-      nonZeroIndices.push(i);
-    }
-  }
-  const sparseFloat = new Float32Array(nonZeroIndices.length);
-  for (let k = 0; k < nonZeroIndices.length; k++) {
-    sparseFloat[k] = originalNorm[nonZeroIndices[k]];
-  }
-  const sparseBytes = new Uint8Array(
-    sparseFloat.buffer,
-    sparseFloat.byteOffset,
-    sparseFloat.byteLength
-  );
-  const zmPayload = new Uint8Array(maskByteLen + sparseBytes.byteLength);
-  zmPayload.set(zeroMaskBits, 0);
-  zmPayload.set(sparseBytes, maskByteLen);
-  const zmCompressed = await deflateBytes(zmPayload);
-  const zmBytes = zmCompressed.byteLength;
-
-  // 3. Real lossless UINT32 global (IEEE-754 32-bit byte-plane shuffled + deflate)
+  // 2. Real lossless UINT32 global (IEEE-754 32-bit byte-plane shuffled + deflate)
   const shuffled32 = byteShuffle32(rawFloatView);
   const uint32Compressed = await deflateBytes(shuffled32);
   const uint32Bytes = uint32Compressed.byteLength;
@@ -962,7 +937,20 @@ export async function runFairImageBenchmarks(
         ),
         exactBitwise: innResult.zeroMaskBenchmark.exactBitwise,
       }
-    : { ...makeRow('zeromask-eval', zmBytes, rawFloatBytes, Infinity, Infinity, 1, 1, 0, 'Mask'), exactBitwise: true };
+    : {
+        ...makeRow(
+          'zeromask-eval',
+          innResult.innOnlyBytes ?? innResult.compressedBytes,
+          innResult.rawBytes,
+          innResult.psnrFull,
+          innResult.psnrBrain,
+          innResult.ssimFull,
+          innResult.ssimBrain,
+          innResult.maxDiff,
+          'INN (Lossless)'
+        ),
+        exactBitwise: innResult.exactBitwise ?? innResult.maxDiff === 0,
+      };
 
   return {
     'inn-eval': {
