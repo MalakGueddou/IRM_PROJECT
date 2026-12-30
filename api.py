@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import time
+import lzma
 import zipfile
 import zlib
 from pathlib import Path
@@ -271,19 +272,25 @@ def _run_zeromask_exact(x: torch.Tensor, orig_norm: np.ndarray, mask: np.ndarray
         raw_payload = A_np.tobytes() + packed_correction.tobytes() + nonzero_values.tobytes()
         raw_compressed = zlib.compress(raw_payload, level=9)
 
-        # Flux optimisé IRM-ZEROMASK-SHUF-ZLIB-v1 (byte-shuffle IEEE-754 sur A et valeurs non nulles)
+        # Flux optimisé IRM-ZEROMASK-SHUF-ZLIB-v1 (byte-shuffle IEEE-754 + zlib)
         shuf_a = _byte_shuffle_f32(A_np)
         shuf_nz = _byte_shuffle_f32(nonzero_values)
         shuf_payload = shuf_a + packed_correction.tobytes() + shuf_nz
-        shuf_compressed = zlib.compress(shuf_payload, level=9)
+        shuf_zlib_compressed = zlib.compress(shuf_payload, level=9)
 
-        use_shuffle = len(shuf_compressed) < len(raw_compressed)
-        compressed = shuf_compressed if use_shuffle else raw_compressed
-        codec_name = "IRM-ZEROMASK-SHUF-ZLIB-v1" if use_shuffle else "IRM-ZEROMASK-ZLIB-v1"
+        # Flux optimisé IRM-ZEROMASK-SHUF-LZMA-v1 (byte-shuffle IEEE-754 + LZMA, natif Python)
+        shuf_lzma_compressed = lzma.compress(shuf_payload, preset=6)
+
+        candidates = [
+            ("IRM-ZEROMASK-ZLIB-v1", raw_compressed, False, "zlib"),
+            ("IRM-ZEROMASK-SHUF-ZLIB-v1", shuf_zlib_compressed, True, "zlib"),
+            ("IRM-ZEROMASK-SHUF-LZMA-v1", shuf_lzma_compressed, True, "lzma"),
+        ]
+        codec_name, compressed, use_shuffle, entropy_coder = min(candidates, key=lambda c: len(c[1]))
         encode_ms = (time.perf_counter() - t0) * 1000.0
 
         t1 = time.perf_counter()
-        dec_payload = zlib.decompress(compressed)
+        dec_payload = lzma.decompress(compressed) if entropy_coder == "lzma" else zlib.decompress(compressed)
         a_bytes = int(A_np.nbytes)
         c_bytes = int(packed_correction.nbytes)
         if use_shuffle:
