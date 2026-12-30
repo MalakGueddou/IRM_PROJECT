@@ -209,7 +209,7 @@ export const DEFAULT_EVAL_ROWS: EvalRow[] = [
   },
   {
     id: 'zip-eval',
-    method: 'ZIP / DEFLATE (niv. 6)',
+    method: 'ZIP',
     category: 'Sans perte classique',
     reductionPct: '',
     ratio: '',
@@ -240,7 +240,7 @@ export const EVAL_CHECKLIST = [
   { id: 'ec2', label: 'Vérifier l’identité bit-à-bit (différence max = 0) pour les méthodes sans perte.' },
   { id: 'ec3', label: 'Calculer PSNR et SSIM sur l’image entière ET sur le masque cerveau (img > 0.05).' },
   { id: 'ec4', label: 'Préciser si les poids du modèle (.pth) sont inclus dans la taille finale.' },
-  { id: 'ec5', label: 'Comparer le modèle avec ZIP / DEFLATE et JPEG2000 Lossless dans des conditions identiques.' },
+  { id: 'ec5', label: 'Comparer le modèle avec ZIP et JPEG2000 Lossless dans des conditions identiques.' },
 ];
 
 
