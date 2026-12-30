@@ -93,12 +93,7 @@ export function EvaluationSection({
       zm.compressedBytes > 0 &&
       zm.compressedBytes < inn.compressedBytes
     ) {
-      const zmLabel = zm.sourceLabel?.includes('SHUF-LZMA')
-        ? 'ZeroMaskCNN · byte-shuffle + LZMA'
-        : zm.sourceLabel?.includes('SHUF')
-          ? 'ZeroMaskCNN · byte-shuffle'
-          : 'ZeroMaskCNN';
-      return { ...zm, label: zmLabel, innBytes: inn.compressedBytes };
+      return { ...zm, label: 'ZeroMaskCNN', innBytes: inn.compressedBytes };
     }
     return { ...inn, label: 'INN (Lossless)', innBytes: inn.compressedBytes };
   }, [liveBenchmarks]);
