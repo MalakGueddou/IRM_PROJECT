@@ -16,7 +16,6 @@ import json
 import os
 import sys
 import time
-import lzma
 import zipfile
 import zlib
 from pathlib import Path
@@ -234,23 +233,8 @@ def _ssim_simple(a: np.ndarray, b: np.ndarray) -> float:
     return float(((2 * ma * mb + c1) * (2 * cov + c2)) / ((ma ** 2 + mb ** 2 + c1) * (va + vb + c2)))
 
 
-def _byte_shuffle_f32(arr: np.ndarray) -> bytes:
-    """Regroupe les 4 plans d'octets IEEE-754 float32 (strictement réversible, 0 perte)."""
-    a = np.ascontiguousarray(arr, dtype=np.float32)
-    if a.size == 0:
-        return b""
-    return np.ascontiguousarray(a.view(np.uint8).reshape(-1, 4).T).tobytes()
-
-
-def _byte_unshuffle_f32(data: bytes, n_floats: int) -> np.ndarray:
-    """Inverse exacte de _byte_shuffle_f32."""
-    if n_floats == 0:
-        return np.empty(0, dtype=np.float32)
-    return np.ascontiguousarray(np.frombuffer(data, dtype=np.uint8).reshape(4, n_floats).T).view(np.float32).copy()
-
-
 def _run_zeromask_exact(x: torch.Tensor, orig_norm: np.ndarray, mask: np.ndarray):
-    """Reproduit ZeroMaskCNN + option byte-shuffle IEEE-754 (0 réentraînement, exact bit-à-bit)."""
+    """Reproduit exactement la méthode ZeroMaskCNN du projet (IRM-ZEROMASK-ZLIB-v1, bit-à-bit exact)."""
     if ZERO_MODEL is None:
         return None
     raw_bytes = int(x.numel() * x.element_size())
@@ -267,49 +251,28 @@ def _run_zeromask_exact(x: torch.Tensor, orig_norm: np.ndarray, mask: np.ndarray
         correction = true_np ^ pred_np
         nonzero_values = B_np[~true_np]
         packed_correction = np.packbits(correction.reshape(-1))
-
-        # Flux standard IRM-ZEROMASK-ZLIB-v1
-        raw_payload = A_np.tobytes() + packed_correction.tobytes() + nonzero_values.tobytes()
-        raw_compressed = zlib.compress(raw_payload, level=9)
-
-        # Flux optimisé IRM-ZEROMASK-SHUF-ZLIB-v1 (byte-shuffle IEEE-754 + zlib)
-        shuf_a = _byte_shuffle_f32(A_np)
-        shuf_nz = _byte_shuffle_f32(nonzero_values)
-        shuf_payload = shuf_a + packed_correction.tobytes() + shuf_nz
-        shuf_zlib_compressed = zlib.compress(shuf_payload, level=9)
-
-        # Flux optimisé IRM-ZEROMASK-SHUF-LZMA-v1 (byte-shuffle IEEE-754 + LZMA, natif Python)
-        shuf_lzma_compressed = lzma.compress(shuf_payload, preset=6)
-
-        candidates = [
-            ("IRM-ZEROMASK-ZLIB-v1", raw_compressed, False, "zlib"),
-            ("IRM-ZEROMASK-SHUF-ZLIB-v1", shuf_zlib_compressed, True, "zlib"),
-            ("IRM-ZEROMASK-SHUF-LZMA-v1", shuf_lzma_compressed, True, "lzma"),
-        ]
-        codec_name, compressed, use_shuffle, entropy_coder = min(candidates, key=lambda c: len(c[1]))
+        payload = A_np.tobytes() + packed_correction.tobytes() + nonzero_values.tobytes()
+        compressed = zlib.compress(payload, level=9)
         encode_ms = (time.perf_counter() - t0) * 1000.0
 
         t1 = time.perf_counter()
-        dec_payload = lzma.decompress(compressed) if entropy_coder == "lzma" else zlib.decompress(compressed)
+        dec_payload = zlib.decompress(compressed)
         a_bytes = int(A_np.nbytes)
         c_bytes = int(packed_correction.nbytes)
-        if use_shuffle:
-            A_dec = _byte_unshuffle_f32(dec_payload[:a_bytes], A_np.size).reshape(A_np.shape)
-        else:
-            A_dec = np.frombuffer(dec_payload[:a_bytes], dtype=np.float32).reshape(A_np.shape).copy()
+        A_dec = np.frombuffer(dec_payload[:a_bytes], dtype=np.float32).reshape(A_np.shape).copy()
         corr_dec = np.unpackbits(np.frombuffer(dec_payload[a_bytes:a_bytes + c_bytes], dtype=np.uint8))
         corr_dec = corr_dec[: true_np.size].reshape(true_np.shape).astype(bool)
         pred_dec = (ZERO_MODEL(torch.from_numpy(A_dec).to(DEVICE)) >= 0).detach().cpu().numpy().astype(bool)
         recovered_mask = pred_dec ^ corr_dec
-        if use_shuffle:
-            values_dec = _byte_unshuffle_f32(dec_payload[a_bytes + c_bytes:], nonzero_values.size)
-        else:
-            values_dec = np.frombuffer(dec_payload[a_bytes + c_bytes:], dtype=np.float32)
+        values_dec = np.frombuffer(dec_payload[a_bytes + c_bytes:], dtype=np.float32)
         B_dec = np.zeros(B_np.shape, dtype=np.float32)
         B_dec[~recovered_mask] = values_dec
         combined = torch.from_numpy(np.concatenate([A_dec, B_dec], axis=1)).to(DEVICE)
         restored = F.pixel_shuffle(F.pixel_shuffle(combined, 2), 2)
         decode_ms = (time.perf_counter() - t1) * 1000.0
+
+    codec_name = "IRM-ZEROMASK-ZLIB-v1"
+    raw_compressed = compressed
 
     orig_np = x.detach().cpu().contiguous().numpy()
     rest_np = restored.detach().cpu().contiguous().numpy()
