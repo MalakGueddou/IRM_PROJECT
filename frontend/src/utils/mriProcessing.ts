@@ -544,9 +544,11 @@ export async function runRemoteApiCompression(
   );
   const compressedBytes = useZeroMask && data.zeroMask ? data.zeroMask.compressedBytes : innOnlyBytes;
   const activeModelLabel = useZeroMask && data.zeroMask
-    ? data.zeroMask.codec?.includes('SHUF')
-      ? 'ZeroMaskCNN · byte-shuffle'
-      : 'ZeroMaskCNN'
+    ? data.zeroMask.codec?.includes('SHUF-LZMA')
+      ? 'ZeroMaskCNN · byte-shuffle + LZMA'
+      : data.zeroMask.codec?.includes('SHUF')
+        ? 'ZeroMaskCNN · byte-shuffle'
+        : 'ZeroMaskCNN'
     : 'INN (Lossless)';
   const reductionPct = rawBytes > 0 ? ((rawBytes - compressedBytes) / rawBytes) * 100 : 0;
   const ratio = compressedBytes > 0 ? rawBytes / compressedBytes : 1;
