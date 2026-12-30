@@ -63,7 +63,7 @@ export function StudioSection({
   const [result, setResult] = useState<CompressionRunResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showBrainContour, setShowBrainContour] = useState<boolean>(false);
-  const [showModelInput128, setShowModelInput128] = useState<boolean>(false);
+  const [showModelInput128, setShowModelInput128] = useState<boolean>(true);
   const [copiedHex, setCopiedHex] = useState<boolean>(false);
 
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -427,7 +427,7 @@ export function StudioSection({
                 />
               </div>
             ) : (
-              <div className="aspect-square max-w-[260px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15 flex items-center justify-center">
+              <div className="aspect-square max-w-[256px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15 flex items-center justify-center">
                 {uploadedUrl !== 'npy-remote' && !showModelInput128 ? (
                   <img
                     src={uploadedUrl}
@@ -437,7 +437,7 @@ export function StudioSection({
                 ) : result ? (
                   <canvas
                     ref={origCanvasRef}
-                    className="w-full h-full object-contain"
+                    className="w-full h-full object-contain [image-rendering:pixelated]"
                   />
                 ) : (
                   <span className="text-xs font-mono text-slate-400 px-4 text-center">
@@ -502,11 +502,11 @@ export function StudioSection({
             </div>
 
             {uploadedUrl ? (
-              <div className="aspect-square max-w-[260px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15 flex items-center justify-center">
+              <div className="aspect-square max-w-[256px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15 flex items-center justify-center">
                 {result ? (
                   <canvas
                     ref={reconCanvasRef}
-                    className="w-full h-full object-contain"
+                    className="w-full h-full object-contain [image-rendering:pixelated]"
                   />
                 ) : (
                   <span className="text-xs text-slate-400 px-4 text-center">
@@ -560,10 +560,10 @@ export function StudioSection({
                 </span>
               </div>
 
-              <div className="aspect-square max-w-[260px] mx-auto rounded-xl bg-[#070c18] overflow-hidden border border-slate-200 dark:border-white/15">
+              <div className="aspect-square max-w-[256px] mx-auto rounded-xl bg-[#070c18] overflow-hidden border border-slate-200 dark:border-white/15">
                 <canvas
                   ref={diffCanvasRef}
-                  className="w-full h-full object-contain"
+                  className="w-full h-full object-contain [image-rendering:pixelated]"
                 />
               </div>
             </div>
