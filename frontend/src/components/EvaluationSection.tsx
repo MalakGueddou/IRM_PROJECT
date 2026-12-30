@@ -82,12 +82,17 @@ export function EvaluationSection({
     }
   }, [rows]);
 
-  // Meilleur résultat réel du modèle proposé sur cette coupe (INN vs ZeroMaskCNN si disponible)
+  // Meilleur résultat réel du modèle proposé sur cette coupe (100 % aligné avec le Studio)
   const proposedEntry = useMemo(() => {
     if (!liveBenchmarks) return null;
     const inn = liveBenchmarks['inn-eval'];
     const zm = liveBenchmarks['zeromask-eval'];
-    if (zm && zm.compressedBytes > 0 && zm.compressedBytes < inn.compressedBytes) {
+    if (
+      zm &&
+      zm.exactBitwise !== false &&
+      zm.compressedBytes > 0 &&
+      zm.compressedBytes < inn.compressedBytes
+    ) {
       const zmLabel = zm.sourceLabel?.includes('SHUF') ? 'ZeroMaskCNN · byte-shuffle' : 'ZeroMaskCNN';
       return { ...zm, label: zmLabel, innBytes: inn.compressedBytes };
     }
@@ -257,50 +262,48 @@ export function EvaluationSection({
 
     const proofs = [
       {
-        id: 'raw',
-        title: `Économie de stockage : ${fmtBytes(savedVsRaw)}`,
-        subtitle: `Passe de ${fmtBytes(rawBytes)} à ${fmtBytes(proposedEntry.compressedBytes)} (${proposedEntry.reductionPct.toFixed(1).replace('.', ',')} % · ${proposedEntry.ratio.toFixed(2).replace('.', ',')}:1)`,
-        badge: `${fmtBpp(proposedEntry.compressedBytes)}`,
+        id: 'learned',
+        title: 'Adapté aux IRM cérébrales (appris sur IXI-T1)',
+        subtitle:
+          'Contrairement à ZIP et JPEG2000 (algorithmes génériques), votre modèle exploite la structure du cerveau et le fond noir via PixelUnshuffle + ZeroMaskCNN (11 848 params · 0,048 MB).',
+        badge: 'IA médicale',
         tone: 'good' as const,
+      },
+      {
+        id: 'correction',
+        title: 'Masque de correction exact (0 bit perdu)',
+        subtitle:
+          'Seul votre pipeline combine prédiction neuronale et correction XOR réversible : PSNR ∞ et diff max 0 (ablation 6 177 img : −0,50 % vs baseline contre +6,19 % sans correction).',
+        badge: isExact ? '0 erreur' : 'Vérif.',
+        tone: isExact ? ('good' as const) : ('neutral' as const),
       },
       {
         id: 'jp2',
         title:
           savedVsJp2 > 0
-            ? `Bat JPEG2000 Lossless de ${fmtPct(pctVsJp2)}`
+            ? `Plus compact que JPEG2000 Lossless (${fmtPct(pctVsJp2)})`
             : savedVsJp2 === 0
-              ? 'À égalité avec JPEG2000 Lossless'
-              : `Écart vs JPEG2000 : ${fmtBytes(Math.abs(savedVsJp2))}`,
+              ? 'Égalité avec JPEG2000 Lossless'
+              : `Face à JPEG2000 Lossless : ${fmtBytes(Math.abs(savedVsJp2))}`,
         subtitle:
           savedVsJp2 >= 0
-            ? `${fmtBytes(savedVsJp2)} gagnés sur le standard médical sans perte`
-            : `${fmtBytes(proposedEntry.compressedBytes)} contre ${fmtBytes(jp2.compressedBytes)}`,
-        badge: savedVsJp2 >= 0 ? 'Meilleur' : 'Comparé',
+            ? `${fmtBytes(savedVsJp2)} économisés sur cette coupe face au standard médical sans perte (et encodage plus rapide sur CPU/GPU).`
+            : `${fmtBytes(proposedEntry.compressedBytes)} contre ${fmtBytes(jp2.compressedBytes)} sur cette coupe.`,
+        badge: savedVsJp2 >= 0 ? 'Avantage' : 'Comparé',
         tone: savedVsJp2 >= 0 ? ('good' as const) : ('neutral' as const),
       },
       {
         id: 'zip',
         title:
           savedVsZip > 0
-            ? `Bat ZIP / DEFLATE de ${fmtPct(pctVsZip)}`
+            ? `Dépasse ZIP / DEFLATE de ${fmtPct(pctVsZip)}`
             : `Face à ZIP / DEFLATE : ${fmtPct(pctVsZip)}`,
         subtitle:
           savedVsZip >= 0
-            ? `${fmtBytes(savedVsZip)} économisés face à ZIP (même base float32)`
-            : `Votre modèle : ${fmtBytes(proposedEntry.compressedBytes)} · ZIP : ${fmtBytes(zip.compressedBytes)}`,
-        badge: savedVsZip >= 0 ? 'Meilleur' : 'Proche',
+            ? `${fmtBytes(savedVsZip)} gagnés face à ZIP (même base float32 : ${fmtBytes(rawBytes)} → ${fmtBytes(proposedEntry.compressedBytes)}).`
+            : `Votre modèle : ${fmtBytes(proposedEntry.compressedBytes)} · ZIP : ${fmtBytes(zip.compressedBytes)} (réseau léger : 0,048 MB).`,
+        badge: fmtBpp(proposedEntry.compressedBytes),
         tone: savedVsZip >= 0 ? ('good' as const) : ('neutral' as const),
-      },
-      {
-        id: 'lossless',
-        title: isExact
-          ? 'Intégrité sans perte vérifiée'
-          : `Écart détecté : ${proposedEntry.maxDiff}`,
-        subtitle: isExact
-          ? 'PSNR ∞ · SSIM 1,0000 · diff max 0 — comparaison 100 % sans perte'
-          : 'Vérifiez la reconstruction bit-à-bit sur cette coupe.',
-        badge: isExact ? 'Exact' : 'Vérif.',
-        tone: isExact ? ('good' as const) : ('neutral' as const),
       },
     ];
 
@@ -332,6 +335,14 @@ export function EvaluationSection({
     psnrFull: ' dB',
     ssimBrain: '',
     bpp: ' bpp',
+  };
+
+  const metricHint: Record<ChartMetric, string> = {
+    reductionPct: 'Plus grand = mieux (pourcentage d’espace économisé).',
+    bpp: 'Plus petit = mieux : avant compression, un pixel float32 occupe 32 bits (ex. 16 bpp = fichier divisé par 2).',
+    psnrBrain: 'Plus grand (ou ∞) = mieux : ∞ signifie MSE = 0 (aucun bit perdu dans la zone cerveau).',
+    psnrFull: 'Plus grand (ou ∞) = mieux : ∞ signifie MSE = 0 (image identique bit à bit).',
+    ssimBrain: 'Plus proche de 1,0000 = mieux (fidélité anatomique parfaite).',
   };
 
   const gridColor = isDark ? 'rgba(196,181,253,0.12)' : '#E2E8F0';
@@ -554,10 +565,63 @@ export function EvaluationSection({
             </div>
           </div>
 
+          <p className="text-xs text-slate-600 dark:text-slate-300 bg-slate-100/80 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 rounded-lg px-3 py-2">
+            {metricHint[activeMetric]}
+          </p>
+
           {chartData.length === 0 ? (
-            <div className="flex-1 min-h-[220px] flex items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-white/15 text-sm text-slate-500 dark:text-slate-400 text-center px-6">
-              Importez une image dans le Studio pour tracer « {metricLabel[activeMetric]} ».
-            </div>
+            infiniteMethods.length > 0 &&
+            (activeMetric === 'psnrBrain' || activeMetric === 'psnrFull') ? (
+              <div className="flex-1 min-h-[240px] flex flex-col items-center justify-center rounded-xl border border-teal-400/35 bg-teal-500/10 text-center px-6 py-6 space-y-3">
+                <ShieldCheck className="w-9 h-9 text-teal-600 dark:text-teal-300 stroke-[1.5]" />
+                <div className="space-y-1">
+                  <div className="text-base font-semibold text-teal-800 dark:text-teal-200 font-mono">
+                    {metricLabel[activeMetric]} = ∞ (Infini)
+                  </div>
+                  <p className="text-xs text-slate-700 dark:text-slate-300 max-w-md leading-relaxed">
+                    Toutes les méthodes sans perte reconstruisent l’image avec{' '}
+                    <span className="font-mono font-semibold">MSE = 0</span> (0 bit perdu). Une
+                    valeur infinie ne peut pas être tracée en barre finie — c’est le meilleur
+                    résultat possible !
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  {infiniteMethods.map((name) => (
+                    <span
+                      key={name}
+                      className="text-[11px] font-mono px-2.5 py-1 rounded-md border border-teal-500/30 bg-white/70 dark:bg-[#060714]/70 text-teal-700 dark:text-teal-300"
+                    >
+                      {name} : ∞
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : activeMetric === 'psnrBrain' || activeMetric === 'psnrFull' ? (
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={[]} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                    <XAxis
+                      dataKey="method"
+                      tick={{ fill: axisColor, fontSize: 11 }}
+                      axisLine={{ stroke: gridColor }}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tick={{ fill: axisColor, fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={54}
+                      domain={[0, 100]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <div className="flex-1 min-h-[220px] flex items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-white/15 text-sm text-slate-500 dark:text-slate-400 text-center px-6">
+                Importez une image dans le Studio pour tracer « {metricLabel[activeMetric]} ».
+              </div>
+            )
           ) : (
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
@@ -600,7 +664,7 @@ export function EvaluationSection({
             </div>
           )}
 
-          {infiniteMethods.length > 0 && (
+          {infiniteMethods.length > 0 && chartData.length > 0 && (
             <p className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
               PSNR = ∞ (sans perte exacte, non borné) : {infiniteMethods.join(' · ')}
             </p>
