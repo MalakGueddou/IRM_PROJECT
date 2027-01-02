@@ -308,7 +308,7 @@ export async function runMriCompressionPipeline(
     const t0 = performance.now();
     const residual = new Uint8Array(halfLen);
     for (let i = 0; i < halfLen; i++) {
-      residual[i] = groupB[i] ^ groupA[i];
+      residual[i] = (groupB[i] - groupA[i]) & 0xff;
     }
     const payload = new Uint8Array(u2.length);
     payload.set(groupA, 0);
@@ -322,7 +322,7 @@ export async function runMriCompressionPipeline(
     const recRes = inflated.slice(halfLen);
     const recB = new Uint8Array(halfLen);
     for (let i = 0; i < halfLen; i++) {
-      recB[i] = recRes[i] ^ recA[i];
+      recB[i] = (recA[i] + recRes[i]) & 0xff;
     }
     const merged = new Uint8Array(u2.length);
     merged.set(recA, 0);
