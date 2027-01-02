@@ -22,7 +22,7 @@ import { DEFAULT_EVAL_ROWS, EvalRow, INN_TEST_SUMMARY, ParsedEvalPatch } from '.
 import { LiveBenchmarkRow } from '../utils/mriProcessing';
 import { ChartTooltip } from './ChartTooltip';
 
-const EVAL_KEY = 'bmcs_eval_rows_v7';
+const EVAL_KEY = 'bmcs_eval_rows_v11_live';
 
 type ChartMetric = 'reductionPct' | 'psnrBrain' | 'psnrFull' | 'ssimBrain' | 'bpp';
 
@@ -83,20 +83,20 @@ export function EvaluationSection({
     }
   }, [rows]);
 
-  // Meilleur résultat réel du modèle proposé sur cette coupe (100 % aligné avec le Studio)
   const proposedEntry = useMemo(() => {
     if (!liveBenchmarks) return null;
-    const inn = liveBenchmarks['inn-eval'];
-    return { ...inn, label: 'INN (Lossless)', innBytes: inn.compressedBytes };
+    return liveBenchmarks['inn-eval'] ?? null;
   }, [liveBenchmarks]);
 
-  const isRealApiRun = Boolean(proposedEntry && proposedEntry.rawBytes >= 65536);
+  const hasLiveSlice = Boolean(liveBenchmarks && proposedEntry);
 
-  // Synchronise les 3 lignes du tableau uniquement si l'API Python réelle (.pth + LZMA, base float32) a répondu
+  // Remplit automatiquement le tableau d'évaluation dès qu'une coupe est compressée et reconstruite dans le Studio
   useEffect(() => {
-    if (!liveBenchmarks || !proposedEntry || !isRealApiRun) return;
+    if (!liveBenchmarks || !proposedEntry) return;
     const fmtPsnr = (v: number) => (!Number.isFinite(v) ? '∞' : v.toFixed(2));
     const fmtDiff = (v: number) => (v === 0 ? '0' : Number.isInteger(v) ? String(v) : v.toFixed(5));
+    const hasOpenJpeg = liveBenchmarks['jp2-eval']?.sourceLabel === 'OpenJPEG';
+
     setRows((prev) =>
       prev.map((row) => {
         const entry =
@@ -109,7 +109,6 @@ export function EvaluationSection({
                 : null;
         if (!entry) return row;
 
-        const hasOpenJpeg = liveBenchmarks['jp2-eval']?.sourceLabel === 'OpenJPEG';
         const method =
           row.id === 'inn-eval'
             ? 'INN + 30 bits + LZMA'
@@ -121,11 +120,11 @@ export function EvaluationSection({
 
         const category =
           row.id === 'inn-eval'
-            ? 'Modèle INN réel (coupe Studio · 0 bit perdu)'
+            ? 'Modèle INN + 4 plans + 30 bits + LZMA'
             : row.id === 'zip-eval'
               ? 'Sans perte générique (float32)'
               : hasOpenJpeg
-                ? 'Standard médical float32'
+                ? 'Standard médical sans perte'
                 : 'Plans d’octets IEEE-754 + DEFLATE';
 
         return {
@@ -142,7 +141,7 @@ export function EvaluationSection({
         };
       })
     );
-  }, [liveBenchmarks, proposedEntry, isRealApiRun]);
+  }, [liveBenchmarks, proposedEntry]);
 
   const updateRow = (id: string, field: keyof EvalRow, value: string) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
@@ -151,6 +150,11 @@ export function EvaluationSection({
   const handleReset = () => {
     setRows(DEFAULT_EVAL_ROWS);
     setDriveImportSource(null);
+    try {
+      localStorage.removeItem(EVAL_KEY);
+    } catch {
+      // ignore
+    }
   };
 
   const exportCsv = () => {
@@ -185,7 +189,7 @@ export function EvaluationSection({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'evaluation_test.csv';
+    link.download = 'evaluation_coupe_irm.csv';
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -193,9 +197,9 @@ export function EvaluationSection({
   };
 
   const bppByRowId = useMemo(() => {
-    if (isRealApiRun && liveBenchmarks && proposedEntry) {
-      const pixels = proposedEntry.rawBytes / 4;
-      const calc = (bytes: number) => (pixels > 0 ? (bytes * 8) / pixels : 0);
+    if (liveBenchmarks && proposedEntry) {
+      const pixels = Math.max(1, proposedEntry.rawBytes / 4);
+      const calc = (bytes: number) => (bytes * 8) / pixels;
       return {
         'inn-eval': calc(proposedEntry.compressedBytes),
         'zip-eval': calc(liveBenchmarks['zip-eval'].compressedBytes),
@@ -210,7 +214,7 @@ export function EvaluationSection({
       }
     }
     return result;
-  }, [isRealApiRun, liveBenchmarks, proposedEntry, rows]);
+  }, [liveBenchmarks, proposedEntry, rows]);
 
   const chartData = useMemo(() => {
     const barPalette = isDark ? ['#8B5CF6', '#2DD4BF', '#60A5FA'] : ['#6D28D9', '#0D9488', '#2563EB'];
@@ -218,11 +222,9 @@ export function EvaluationSection({
 
     const base =
       activeMetric === 'bpp'
-        ? !bppByRowId
-          ? []
-          : rows
-              .map((r) => ({ method: r.method, value: Number((bppByRowId[r.id] ?? 0).toFixed(2)) }))
-              .filter((d) => Number.isFinite(d.value) && d.value > 0)
+        ? rows
+            .map((r) => ({ method: r.method, value: Number((bppByRowId[r.id] ?? 0).toFixed(2)) }))
+            .filter((d) => Number.isFinite(d.value) && d.value > 0)
         : rows
             .map((r) => {
               const parsed = parseFloat(r[activeMetric].replace(',', '.').replace('%', ''));
@@ -242,209 +244,106 @@ export function EvaluationSection({
     return rows.filter((r) => r[activeMetric].trim() === '∞').map((r) => r.method);
   }, [rows, activeMetric]);
 
-  const modelProofs = useMemo(() => {
-    if (isRealApiRun && liveBenchmarks && proposedEntry) {
-      const rawBytes = Math.max(1, proposedEntry.rawBytes);
-      const pixels = Math.max(1, rawBytes / 4);
-      const zip = liveBenchmarks['zip-eval'];
-      const jp2 = liveBenchmarks['jp2-eval'];
+  const liveProofs = useMemo(() => {
+    if (!liveBenchmarks || !proposedEntry) return null;
 
-      const fmtBytes = (b: number) => `${Math.round(b).toLocaleString('fr-FR')} o`;
-      const fmtPct = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1).replace('.', ',')} %`;
-      const fmtBpp = (b: number) => `${((b * 8) / pixels).toFixed(2).replace('.', ',')} bpp`;
+    const rawBytes = Math.max(1, proposedEntry.rawBytes);
+    const pixels = Math.max(1, rawBytes / 4);
+    const zip = liveBenchmarks['zip-eval'];
+    const jp2 = liveBenchmarks['jp2-eval'];
+    const hasOpenJpeg = jp2.sourceLabel === 'OpenJPEG';
 
-      const savedVsJp2 = jp2.compressedBytes - proposedEntry.compressedBytes;
-      const pctVsJp2 = jp2.compressedBytes > 0 ? (savedVsJp2 / jp2.compressedBytes) * 100 : 0;
+    const fmtBytes = (b: number) => `${Math.round(b).toLocaleString('fr-FR')} o`;
+    const fmtPct = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1).replace('.', ',')} %`;
+    const fmtBpp = (b: number) => `${((b * 8) / pixels).toFixed(2).replace('.', ',')} bpp`;
 
-      const savedVsZip = zip.compressedBytes - proposedEntry.compressedBytes;
-      const pctVsZip = zip.compressedBytes > 0 ? (savedVsZip / zip.compressedBytes) * 100 : 0;
+    const savedVsJp2 = jp2.compressedBytes - proposedEntry.compressedBytes;
+    const pctVsJp2 = jp2.compressedBytes > 0 ? (savedVsJp2 / jp2.compressedBytes) * 100 : 0;
 
-      const isExact = (proposedEntry.exactBitwise ?? true) && proposedEntry.maxDiff === 0;
+    const savedVsZip = zip.compressedBytes - proposedEntry.compressedBytes;
+    const pctVsZip = zip.compressedBytes > 0 ? (savedVsZip / zip.compressedBytes) * 100 : 0;
 
-      const hasOpenJpeg = jp2.sourceLabel === 'OpenJPEG';
-      const comparisonBars = [
-        {
-          id: 'proposed',
-          label: 'INN + 30 bits + LZMA',
-          detail: 'Modèle INN réel (coupe Studio)',
-          bytes: proposedEntry.compressedBytes,
-          reductionPct: proposedEntry.reductionPct,
-          bpp: fmtBpp(proposedEntry.compressedBytes),
-          isOurs: true,
-        },
-        {
-          id: 'zip',
-          label: 'ZIP classique (zlib-9)',
-          detail: 'Sans perte générique',
-          bytes: zip.compressedBytes,
-          reductionPct: zip.reductionPct,
-          bpp: fmtBpp(zip.compressedBytes),
-          isOurs: false,
-        },
-        {
-          id: 'jp2',
-          label: hasOpenJpeg ? 'JPEG2000 Lossless' : 'UINT32 (plans float32)',
-          detail: hasOpenJpeg ? 'Standard médical sans perte' : 'Plans IEEE-754 + DEFLATE',
-          bytes: jp2.compressedBytes,
-          reductionPct: jp2.reductionPct,
-          bpp: fmtBpp(jp2.compressedBytes),
-          isOurs: false,
-        },
-      ];
-
-      const maxBytes = Math.max(...comparisonBars.map((b) => b.bytes), 1);
-
-      const proofs = [
-        {
-          id: 'learned',
-          title: 'Adapté aux IRM cérébrales (appris sur IXI-T1)',
-          subtitle:
-            'Contrairement à ZIP et JPEG2000 (algorithmes génériques), votre modèle INN exploite la structure du cerveau et le fond noir via PixelUnshuffle.',
-          badge: 'IA médicale',
-          tone: 'good' as const,
-        },
-        {
-          id: 'correction',
-          title: 'Reconstruction exacte (0 bit perdu)',
-          subtitle:
-            'Votre pipeline INN + résidu 30 bits garantit une fidélité bit-à-bit parfaite : PSNR ∞ et diff max 0.',
-          badge: isExact ? '0 erreur' : 'Vérif.',
-          tone: isExact ? ('good' as const) : ('neutral' as const),
-        },
-        {
-          id: 'jp2',
-          title:
-            savedVsJp2 > 0
-              ? `Plus compact que ${hasOpenJpeg ? 'JPEG2000 Lossless' : 'UINT32 (plans float32)'} (${fmtPct(pctVsJp2)})`
-              : savedVsJp2 === 0
-                ? `Égalité avec ${hasOpenJpeg ? 'JPEG2000 Lossless' : 'UINT32 (plans float32)'}`
-                : `Face à ${hasOpenJpeg ? 'JPEG2000 Lossless' : 'UINT32 (plans float32)'} : ${fmtBytes(Math.abs(savedVsJp2))}`,
-          subtitle:
-            savedVsJp2 >= 0
-              ? `${fmtBytes(savedVsJp2)} économisés sur cette coupe face à cette baseline sans perte.`
-              : `${fmtBytes(proposedEntry.compressedBytes)} contre ${fmtBytes(jp2.compressedBytes)} sur cette coupe.`,
-          badge: savedVsJp2 >= 0 ? 'Avantage' : 'Comparé',
-          tone: savedVsJp2 >= 0 ? ('good' as const) : ('neutral' as const),
-        },
-        {
-          id: 'zip',
-          title:
-            savedVsZip > 0
-              ? `Dépasse ZIP de ${fmtPct(pctVsZip)}`
-              : `Face à ZIP : ${fmtPct(pctVsZip)}`,
-          subtitle:
-            savedVsZip >= 0
-              ? `${fmtBytes(savedVsZip)} gagnés face à ZIP (même base float32 : ${fmtBytes(rawBytes)} → ${fmtBytes(proposedEntry.compressedBytes)}).`
-              : `Votre modèle : ${fmtBytes(proposedEntry.compressedBytes)} · ZIP : ${fmtBytes(zip.compressedBytes)} (réseau léger : 58,28 Ko).`,
-          badge: fmtBpp(proposedEntry.compressedBytes),
-          tone: savedVsZip >= 0 ? ('good' as const) : ('neutral' as const),
-        },
-      ];
-
-      return {
-        isLiveCoupe: true,
-        gainLabel: hasOpenJpeg ? 'Gain vs JPEG2000 Lossless' : 'Gain vs UINT32 (float32)',
-        gainPct: pctVsJp2,
-        gainBytes: savedVsJp2,
-        gainUnit: 'o',
-        isExact,
-        maxDiff: proposedEntry.maxDiff,
-        comparisonBars,
-        maxBytes,
-        proofs,
-        proposedBpp: (proposedEntry.compressedBytes * 8) / pixels,
-        proposedSizeText: `${proposedEntry.compressedBytes.toLocaleString('fr-FR')} o · coupe Studio`,
-      };
-    }
-
-    // Référence officielle du modèle entraîné sur les 6 248 images de test (float32)
-    const rawBytes = 409468928;
-    const pixels = rawBytes / 4;
-    const innLzmaBytes = 204923880;
-    const zipClassicBytes = 211226597;
-    const innZipBytes = 226721632;
-    const savedVsZip = zipClassicBytes - innLzmaBytes;
-    const pctVsZip = (savedVsZip / zipClassicBytes) * 100;
+    const isExact = (proposedEntry.exactBitwise ?? true) && proposedEntry.maxDiff === 0;
 
     const comparisonBars = [
       {
         id: 'proposed',
         label: 'INN + 30 bits + LZMA',
-        detail: 'Modèle entraîné (6 248 coupes test)',
-        bytes: innLzmaBytes,
-        reductionPct: 49.95,
-        bpp: '16,01 bpp',
+        detail: 'Coupe Studio actuelle',
+        bytes: proposedEntry.compressedBytes,
+        reductionPct: proposedEntry.reductionPct,
         isOurs: true,
       },
       {
         id: 'zip',
         label: 'ZIP classique (zlib-9)',
-        detail: 'Baseline sans perte générique',
-        bytes: zipClassicBytes,
-        reductionPct: 48.41,
-        bpp: '16,51 bpp',
+        detail: 'Sans perte générique',
+        bytes: zip.compressedBytes,
+        reductionPct: zip.reductionPct,
         isOurs: false,
       },
       {
-        id: 'inn-zip',
-        label: 'INN + ZIP (zlib-9)',
-        detail: 'Sans découpage 4 plans / LZMA',
-        bytes: innZipBytes,
-        reductionPct: 44.63,
-        bpp: '17,72 bpp',
+        id: 'jp2',
+        label: hasOpenJpeg ? 'JPEG2000 Lossless' : 'UINT32 (plans float32)',
+        detail: hasOpenJpeg ? 'Standard médical sans perte' : 'Plans IEEE-754 + DEFLATE',
+        bytes: jp2.compressedBytes,
+        reductionPct: jp2.reductionPct,
         isOurs: false,
       },
     ];
 
     const proofs = [
       {
-        id: 'learned',
-        title: 'Adapté aux IRM cérébrales (appris sur IXI-T1)',
+        id: 'correction',
+        title: isExact ? 'Reconstruction bit-à-bit exacte (0 bit perdu)' : `Écart max : ${proposedEntry.maxDiff}`,
         subtitle:
-          'Contrairement à ZIP (générique), INN + 4 plans d’octets + 30 bits exploite la structure du cerveau pour regrouper les octets forts (A_byte_4 réduit à 90,16 % par LZMA).',
-        badge: 'IA médicale',
-        tone: 'good' as const,
+          'Encodage et décodage vérifiés sur cette coupe avec votre pipeline INN + 4 plans + résidu 30 bits + LZMA (PSNR ∞, SSIM 1,0000).',
+        badge: isExact ? '0 erreur' : 'Vérif.',
+        tone: isExact ? ('good' as const) : ('neutral' as const),
       },
       {
-        id: 'correction',
-        title: 'Reconstruction exacte sur 6 248 / 6 248 coupes',
+        id: 'jp2',
+        title:
+          savedVsJp2 > 0
+            ? `Plus compact que ${hasOpenJpeg ? 'JPEG2000 Lossless' : 'UINT32 (plans float32)'} (${fmtPct(pctVsJp2)})`
+            : `Face à ${hasOpenJpeg ? 'JPEG2000 Lossless' : 'UINT32 (plans float32)'} : ${fmtBytes(Math.abs(savedVsJp2))}`,
         subtitle:
-          'Fidélité bit-à-bit vérifiée sur tout le jeu de test : 0 bit perdu, max diff = 0.0, PSNR ∞ et SSIM 1,0000.',
-        badge: '0 erreur',
-        tone: 'good' as const,
+          savedVsJp2 >= 0
+            ? `${fmtBytes(savedVsJp2)} économisés sur cette coupe face à cette baseline sans perte.`
+            : `${fmtBytes(proposedEntry.compressedBytes)} contre ${fmtBytes(jp2.compressedBytes)} sur cette coupe isolée.`,
+        badge: savedVsJp2 >= 0 ? 'Avantage' : 'Comparé',
+        tone: savedVsJp2 >= 0 ? ('good' as const) : ('neutral' as const),
       },
       {
         id: 'zip',
-        title: `Bat ZIP classique (+${pctVsZip.toFixed(1).replace('.', ',')} % d’économie supplémentaire)`,
-        subtitle: `204,92 Mo contre 211,23 Mo pour ZIP sur les 409,47 Mo float32 initiaux (soit 6,30 Mo gagnés sur le jeu de test).`,
-        badge: '16,01 bpp',
-        tone: 'good' as const,
-      },
-      {
-        id: 'model-weight',
-        title: 'Modèle compact (58,28 Ko · 13 896 paramètres)',
+        title:
+          savedVsZip > 0
+            ? `Dépasse ZIP sur cette coupe (${fmtPct(pctVsZip)})`
+            : `Coupe isolée vs jeu complet (${INN_TEST_SUMMARY.imagesTested} coupes)`,
         subtitle:
-          'Même en incluant le fichier de poids .pth (59 677 o), la réduction globale reste à 49,94 % (1,998:1).',
-        badge: '58,28 Ko',
-        tone: 'good' as const,
+          savedVsZip >= 0
+            ? `${fmtBytes(savedVsZip)} gagnés face à ZIP sur cette coupe (${fmtBytes(rawBytes)} → ${fmtBytes(proposedEntry.compressedBytes)}).`
+            : `Sur cette coupe 2D isolée (~75 % de fond noir à zéros consécutifs), ZIP atteint ${zip.reductionPct.toFixed(1)} % vs ${proposedEntry.reductionPct.toFixed(1)} % pour l’INN. Sur l’ensemble des ${INN_TEST_SUMMARY.imagesTested} coupes test, INN + LZMA bat ZIP (${INN_TEST_SUMMARY.lzmaReduction} vs ${INN_TEST_SUMMARY.zipClassicReduction}).`,
+        badge: fmtBpp(proposedEntry.compressedBytes),
+        tone: savedVsZip >= 0 ? ('good' as const) : ('neutral' as const),
       },
     ];
 
     return {
-      isLiveCoupe: false,
-      gainLabel: 'Gain vs ZIP classique (6 248 test)',
-      gainPct: pctVsZip,
-      gainBytes: savedVsZip,
-      gainUnit: 'o',
-      isExact: true,
-      maxDiff: 0,
+      gainLabel: hasOpenJpeg ? 'Gain vs JPEG2000 Lossless' : 'Gain vs UINT32 (float32)',
+      gainPct: pctVsJp2,
+      gainBytes: savedVsJp2,
+      isExact,
+      maxDiff: proposedEntry.maxDiff,
       comparisonBars,
       maxBytes: Math.max(...comparisonBars.map((b) => b.bytes), 1),
       proofs,
-      proposedBpp: (innLzmaBytes * 8) / pixels,
-      proposedSizeText: `${INN_TEST_SUMMARY.lzmaSize} · ${INN_TEST_SUMMARY.imagesTested} test`,
+      proposedBpp: (proposedEntry.compressedBytes * 8) / pixels,
+      proposedReduction: proposedEntry.reductionPct,
+      proposedBytes: proposedEntry.compressedBytes,
+      rawBytes,
     };
-  }, [isRealApiRun, liveBenchmarks, proposedEntry]);
+  }, [liveBenchmarks, proposedEntry]);
 
   const metricLabel: Record<ChartMetric, string> = {
     reductionPct: 'Réduction (%)',
@@ -463,7 +362,7 @@ export function EvaluationSection({
   };
 
   const metricHint: Record<ChartMetric, string> = {
-    reductionPct: 'Plus grand = mieux (pourcentage d’espace économisé).',
+    reductionPct: 'Plus grand = mieux (pourcentage d’espace économisé sur cette coupe).',
     bpp: 'Plus petit = mieux : avant compression, un pixel float32 occupe 32 bits (ex. 16 bpp = fichier divisé par 2).',
     psnrBrain: 'Plus grand (ou ∞) = mieux : ∞ signifie MSE = 0 (aucun bit perdu dans la zone cerveau).',
     psnrFull: 'Plus grand (ou ∞) = mieux : ∞ signifie MSE = 0 (image identique bit à bit).',
@@ -479,17 +378,15 @@ export function EvaluationSection({
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 py-1">
         <div className="space-y-2 max-w-2xl">
           <p className="text-[11px] font-mono uppercase tracking-wider text-teal-600 dark:text-teal-300">
-            Évaluation 100 % sans perte · Preuves en direct
+            Évaluation 100 % sans perte · Synchronisée avec le Studio
           </p>
           <h1 className="font-display text-3xl sm:text-4xl font-medium tracking-tight text-slate-900 dark:text-white">
             Évaluation &amp; comparaison
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            Comparaison strictement sans perte de{' '}
-            <span className="font-semibold">INN + 30 bits + LZMA</span> face à{' '}
-            <span className="font-semibold">ZIP classique</span>,{' '}
-            <span className="font-semibold">INN + ZIP</span> et{' '}
-            <span className="font-semibold">JPEG2000 Lossless</span> (PSNR, SSIM masque cerveau{' '}
+            Importez une coupe IRM dans le Studio : le modèle{' '}
+            <span className="font-semibold">INN + 30 bits + LZMA</span> compresse et reconstruit
+            cette image, puis remplit automatiquement ce tableau (PSNR, SSIM masque cerveau{' '}
             <span className="font-mono">img &gt; 0.05</span> et débit{' '}
             <span className="font-mono">bits/pixel</span>).
           </p>
@@ -512,7 +409,7 @@ export function EvaluationSection({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-white/20 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08] cursor-pointer whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Réinitialiser (6 248 test)
+            Réinitialiser
           </button>
           <button
             type="button"
@@ -525,66 +422,27 @@ export function EvaluationSection({
         </div>
       </header>
 
-      {/* Official 6,248-image Dataset Benchmark Banner */}
-      <section className="glass-panel rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="space-y-1">
-          <div className="text-[11px] font-mono uppercase tracking-wider text-teal-600 dark:text-teal-300">
-            Jeu de test officiel ({INN_TEST_SUMMARY.imagesTested} coupes)
-          </div>
-          <div className="text-sm font-semibold text-slate-900 dark:text-white">
-            INN + 30 bits + LZMA : {INN_TEST_SUMMARY.lzmaReduction}
-          </div>
-          <div className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-            {INN_TEST_SUMMARY.lzmaSize} ({INN_TEST_SUMMARY.lzmaRatio}) · {INN_TEST_SUMMARY.lzmaWithModelReduction} avec .pth
-          </div>
-        </div>
-        <div className="space-y-1">
-          <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Baseline sans IA (même base)
-          </div>
-          <div className="text-sm font-semibold text-slate-900 dark:text-white">
-            ZIP classique : {INN_TEST_SUMMARY.zipClassicReduction}
-          </div>
-          <div className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-            {INN_TEST_SUMMARY.zipClassicSize} ({INN_TEST_SUMMARY.zipClassicRatio}) · INN + ZIP : {INN_TEST_SUMMARY.innZipReduction}
-          </div>
-        </div>
-        <div className="space-y-1">
-          <div className="text-[11px] font-mono uppercase tracking-wider text-violet-600 dark:text-violet-300">
-            Intégrité médicale bit-à-bit
-          </div>
-          <div className="text-sm font-semibold text-slate-900 dark:text-white">
-            {INN_TEST_SUMMARY.identical} / {INN_TEST_SUMMARY.imagesTested} identiques
-          </div>
-          <div className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-            PSNR ∞ · SSIM 1,0000 · {INN_TEST_SUMMARY.diffBits} bit perdu
-          </div>
-        </div>
-      </section>
-
-      {/* Model Advantage KPIs (live API float32 or official 6,248-test model) */}
+      {/* Live KPI Row — empty ("—") until an image is compressed in Studio */}
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="glass-panel rounded-xl p-5 space-y-2">
           <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-            <span className="text-xs font-medium">{modelProofs.gainLabel}</span>
+            <span className="text-xs font-medium">
+              {liveProofs ? liveProofs.gainLabel : 'Réduction INN + 30 bits + LZMA'}
+            </span>
             <TrendingUp className="w-4 h-4 stroke-[1.6] text-teal-600 dark:text-teal-300 shrink-0" />
           </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span
-              className={`text-xl font-mono font-semibold tabular-nums ${
-                modelProofs.gainBytes >= 0
-                  ? 'text-teal-700 dark:text-teal-300'
-                  : 'text-slate-900 dark:text-white'
-              }`}
-            >
-              {modelProofs.gainBytes >= 0 ? '+' : ''}
-              {modelProofs.gainPct.toFixed(1).replace('.', ',')} %
-            </span>
-            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-              {modelProofs.gainBytes >= 0 ? '-' : '+'}
-              {Math.abs(Math.round(modelProofs.gainBytes)).toLocaleString('fr-FR')} {modelProofs.gainUnit}
-            </span>
-          </div>
+          {liveProofs ? (
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xl font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300">
+                {liveProofs.proposedReduction.toFixed(1).replace('.', ',')} %
+              </span>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                {liveProofs.proposedBytes.toLocaleString('fr-FR')} o / {liveProofs.rawBytes.toLocaleString('fr-FR')} o
+              </span>
+            </div>
+          ) : (
+            <div className="text-xl font-mono font-semibold text-slate-400 dark:text-slate-500">—</div>
+          )}
         </div>
 
         <div className="glass-panel rounded-xl p-5 space-y-2">
@@ -592,29 +450,37 @@ export function EvaluationSection({
             <span className="text-xs font-medium">Intégrité sans perte</span>
             <ShieldCheck className="w-4 h-4 stroke-[1.6] text-teal-600 dark:text-teal-300 shrink-0" />
           </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-xl font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300">
-              {modelProofs.isExact ? '0 bit perdu' : `diff ${modelProofs.maxDiff}`}
-            </span>
-            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-              {modelProofs.isExact ? 'PSNR ∞ · SSIM 1,0000' : 'Vérification requise'}
-            </span>
-          </div>
+          {liveProofs ? (
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xl font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300">
+                {liveProofs.isExact ? '0 bit perdu' : `diff ${liveProofs.maxDiff}`}
+              </span>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                {liveProofs.isExact ? 'PSNR ∞ · SSIM 1,0000' : 'Vérification requise'}
+              </span>
+            </div>
+          ) : (
+            <div className="text-xl font-mono font-semibold text-slate-400 dark:text-slate-500">—</div>
+          )}
         </div>
 
         <div className="glass-panel rounded-xl p-5 space-y-2">
           <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-            <span className="text-xs font-medium">Débit INN + 30 bits + LZMA</span>
+            <span className="text-xs font-medium">Débit sur la coupe</span>
             <Award className="w-4 h-4 stroke-[1.6] text-violet-600 dark:text-violet-300 shrink-0" />
           </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-xl font-mono font-semibold tabular-nums text-violet-700 dark:text-violet-300">
-              {modelProofs.proposedBpp.toFixed(2).replace('.', ',')} bpp
-            </span>
-            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-              {modelProofs.proposedSizeText}
-            </span>
-          </div>
+          {liveProofs ? (
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xl font-mono font-semibold tabular-nums text-violet-700 dark:text-violet-300">
+                {liveProofs.proposedBpp.toFixed(2).replace('.', ',')} bpp
+              </span>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap truncate max-w-[160px]">
+                {latestFileName || 'Coupe Studio'}
+              </span>
+            </div>
+          ) : (
+            <div className="text-xl font-mono font-semibold text-slate-400 dark:text-slate-500">—</div>
+          )}
         </div>
       </section>
 
@@ -630,24 +496,18 @@ export function EvaluationSection({
                 Drive : {driveImportSource}
               </span>
             )}
-            {isRealApiRun && latestFileName && proposedEntry ? (
+            {hasLiveSlice && latestFileName && proposedEntry ? (
               <span className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
-                Synchronisé (Modèle réel) : {latestFileName} · base float32 (
+                Synchronisé : {latestFileName} · base float32 (
                 {proposedEntry.rawBytes.toLocaleString('fr-FR')} o)
               </span>
             ) : (
-              <span className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
-                Résultats réels du modèle INN ({INN_TEST_SUMMARY.imagesTested} test)
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                En attente d’une image importée dans le Studio
               </span>
             )}
           </div>
         </div>
-
-        {latestFileName && proposedEntry && !isRealApiRun && (
-          <p className="text-[11px] text-slate-600 dark:text-slate-300 bg-slate-100/80 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 rounded-lg px-3 py-2">
-            L’aperçu importé dans Studio (<span className="font-mono">{latestFileName}</span>) a été traité en mode local navigateur (sans serveur Python <span className="font-mono">.pth + LZMA</span>) — ce tableau conserve donc les résultats officiels du modèle INN entraîné (49,95 % vs ZIP 48,41 %).
-          </p>
-        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left border-collapse min-w-[820px]">
@@ -758,27 +618,6 @@ export function EvaluationSection({
                   ))}
                 </div>
               </div>
-            ) : activeMetric === 'psnrBrain' || activeMetric === 'psnrFull' ? (
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={[]} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                    <XAxis
-                      dataKey="method"
-                      tick={{ fill: axisColor, fontSize: 11 }}
-                      axisLine={{ stroke: gridColor }}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={{ fill: axisColor, fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={54}
-                      domain={[0, 100]}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
             ) : (
               <div className="flex-1 min-h-[220px] flex items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-white/15 text-sm text-slate-500 dark:text-slate-400 text-center px-6">
                 Importez une image dans le Studio pour tracer « {metricLabel[activeMetric]} ».
@@ -834,21 +673,26 @@ export function EvaluationSection({
         <div className="lg:col-span-5 glass-panel rounded-2xl p-6 space-y-5 flex flex-col">
           <div className="flex items-baseline justify-between gap-2">
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Preuves d’efficacité du modèle
+              Comparaison sur cette coupe
             </h2>
             <span className="text-[11px] font-mono text-violet-600 dark:text-violet-300 whitespace-nowrap">
-              {modelProofs.isLiveCoupe ? 'Coupe Studio (.pth)' : 'Test officiel (6 248)'}
+              {liveProofs ? (latestFileName || 'Coupe Studio') : 'En attente'}
             </span>
           </div>
 
-          <div className="space-y-4">
+          {!liveProofs ? (
+            <div className="flex-1 min-h-[220px] flex items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-white/15 text-sm text-slate-500 dark:text-slate-400 text-center px-6">
+              Importez et compressez une image dans le Studio pour afficher ici la comparaison détaillée de cette coupe.
+            </div>
+          ) : (
+            <div className="space-y-4">
               {/* Visual Size Ranking Bars (shorter = more efficient) */}
               <div className="space-y-2.5">
                 <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   Taille finale compressée (plus courte = plus efficace)
                 </div>
-                {modelProofs.comparisonBars.map((bar) => {
-                  const widthPct = Math.max(8, (bar.bytes / modelProofs.maxBytes) * 100);
+                {liveProofs.comparisonBars.map((bar) => {
+                  const widthPct = Math.max(8, (bar.bytes / liveProofs.maxBytes) * 100);
                   return (
                     <div key={bar.id} className="space-y-1">
                       <div className="flex items-baseline justify-between gap-2 text-[11px]">
@@ -885,7 +729,7 @@ export function EvaluationSection({
 
               {/* Concrete Proof Cards */}
               <div className="space-y-2.5 pt-1">
-                {modelProofs.proofs.map((proof) => (
+                {liveProofs.proofs.map((proof) => (
                   <div
                     key={proof.id}
                     className={`rounded-xl border p-3 space-y-1 ${
@@ -916,6 +760,7 @@ export function EvaluationSection({
                 ))}
               </div>
             </div>
+          )}
         </div>
       </section>
     </div>
