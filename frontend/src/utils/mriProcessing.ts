@@ -1,4 +1,4 @@
-export type CodecMode = 'inn-xor' | 'zeromask' | 'jpeg';
+export type CodecMode = 'inn-xor' | 'jpeg';
 
 export interface HistogramBin {
   bin: number;
@@ -43,24 +43,10 @@ export interface CompressionRunResult {
     ssimFull: number;
     ssimBrain: number;
   } | null;
-  zeroMaskBenchmark?: {
-    codec?: string;
-    checkpoint: string | null;
-    rawBytes: number;
-    compressedBytes: number;
-    maxDiff: number;
-    exactBitwise: boolean;
-    psnrFull: number;
-    psnrBrain: number;
-    ssimFull: number;
-    ssimBrain: number;
-  } | null;
   zipFairBenchmark?: {
     compressedBytes: number;
     rawBytes: number;
   } | null;
-  activeModelLabel?: string;
-  innOnlyBytes?: number;
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -344,42 +330,6 @@ export async function runMriCompressionPipeline(
     const s1 = pixelShuffle2x(merged, 32, 32, 16);
     reconstructedU8 = pixelShuffle2x(s1, 64, 64, 4);
     decodeMs = performance.now() - t1;
-  } else if (codec === 'zeromask') {
-    const t0 = performance.now();
-    const maskByteLen = halfLen >> 3;
-    const maskBits = new Uint8Array(maskByteLen);
-    const nonZeros: number[] = [];
-    for (let i = 0; i < halfLen; i++) {
-      if (groupB[i] !== 0) {
-        maskBits[i >> 3] |= 1 << (i & 7);
-        nonZeros.push(groupB[i]);
-      }
-    }
-    const payload = new Uint8Array(halfLen + maskByteLen + nonZeros.length);
-    payload.set(groupA, 0);
-    payload.set(maskBits, halfLen);
-    payload.set(nonZeros, halfLen + maskByteLen);
-    compressedPayload = await deflateBytes(payload);
-    encodeMs = performance.now() - t0;
-
-    const t1 = performance.now();
-    const inflated = await inflateBytes(compressedPayload);
-    const recA = inflated.slice(0, halfLen);
-    const recMask = inflated.slice(halfLen, halfLen + maskByteLen);
-    const recVals = inflated.slice(halfLen + maskByteLen);
-    const recB = new Uint8Array(halfLen);
-    let cursor = 0;
-    for (let i = 0; i < halfLen; i++) {
-      if ((recMask[i >> 3] & (1 << (i & 7))) !== 0) {
-        recB[i] = recVals[cursor++];
-      }
-    }
-    const merged = new Uint8Array(u2.length);
-    merged.set(recA, 0);
-    merged.set(recB, halfLen);
-    const s1 = pixelShuffle2x(merged, 32, 32, 16);
-    reconstructedU8 = pixelShuffle2x(s1, 64, 64, 4);
-    decodeMs = performance.now() - t1;
   } else {
     const t0 = performance.now();
     const qNorm = Math.max(0.1, Math.min(0.95, jpegQuality / 100));
@@ -477,18 +427,6 @@ interface RemoteCompressResponse {
     ssimFull: number;
     ssimBrain: number;
   } | null;
-  zeroMask?: {
-    codec?: string;
-    checkpoint: string | null;
-    rawBytes: number;
-    compressedBytes: number;
-    maxDiff: number;
-    exactBitwise: boolean;
-    psnrFull: number | null;
-    psnrBrain: number | null;
-    ssimFull: number;
-    ssimBrain: number;
-  } | null;
   zipFair?: {
     compressedBytes: number;
     rawBytes: number;
@@ -535,15 +473,7 @@ export async function runRemoteApiCompression(
 
   const compressedPayload = base64ToUint8(data.compressedPayloadB64);
   const rawBytes = data.rawBytes || originalU8.length;
-  const innOnlyBytes = data.compressedBytes || compressedPayload.byteLength;
-  const useZeroMask = Boolean(
-    data.zeroMask &&
-      data.zeroMask.exactBitwise &&
-      data.zeroMask.compressedBytes > 0 &&
-      data.zeroMask.compressedBytes < innOnlyBytes
-  );
-  const compressedBytes = useZeroMask && data.zeroMask ? data.zeroMask.compressedBytes : innOnlyBytes;
-  const activeModelLabel = useZeroMask && data.zeroMask ? 'ZeroMaskCNN' : 'INN (Lossless)';
+  const compressedBytes = data.compressedBytes || compressedPayload.byteLength;
   const reductionPct = rawBytes > 0 ? ((rawBytes - compressedBytes) / rawBytes) * 100 : 0;
   const ratio = compressedBytes > 0 ? rawBytes / compressedBytes : 1;
 
@@ -576,8 +506,6 @@ export async function runRemoteApiCompression(
     decodeMs: data.decodeMs,
     encodedPreviewHex: bytesToHexPreview(compressedPayload, 14),
     histogram: buildHistogram(originalU8, 32),
-    activeModelLabel,
-    innOnlyBytes,
     jp2Benchmark: data.jp2
       ? {
           compressedBytes: data.jp2.compressedBytes,
@@ -586,20 +514,6 @@ export async function runRemoteApiCompression(
           psnrBrain: data.jp2.psnrBrain === null ? Infinity : data.jp2.psnrBrain,
           ssimFull: data.jp2.ssimFull,
           ssimBrain: data.jp2.ssimBrain,
-        }
-      : null,
-    zeroMaskBenchmark: data.zeroMask
-      ? {
-          codec: data.zeroMask.codec,
-          checkpoint: data.zeroMask.checkpoint,
-          rawBytes: data.zeroMask.rawBytes,
-          compressedBytes: data.zeroMask.compressedBytes,
-          maxDiff: data.zeroMask.maxDiff,
-          exactBitwise: data.zeroMask.exactBitwise,
-          psnrFull: data.zeroMask.psnrFull === null ? Infinity : data.zeroMask.psnrFull,
-          psnrBrain: data.zeroMask.psnrBrain === null ? Infinity : data.zeroMask.psnrBrain,
-          ssimFull: data.zeroMask.ssimFull,
-          ssimBrain: data.zeroMask.ssimBrain,
         }
       : null,
     zipFairBenchmark: data.zipFair ?? null,
@@ -783,7 +697,7 @@ export function computeMse(a: Float32Array, b: Float32Array): number {
 }
 
 export interface LiveBenchmarkRow {
-  id: 'inn-eval' | 'zeromask-eval' | 'uint32-eval' | 'zip-eval' | 'jp2-eval';
+  id: 'inn-eval' | 'uint32-eval' | 'zip-eval' | 'jp2-eval';
   compressedBytes: number;
   rawBytes: number;
   reductionPct: number;
@@ -916,43 +830,11 @@ export async function runFairImageBenchmarks(
     );
   }
 
-  const zmRow: LiveBenchmarkRow = innResult.zeroMaskBenchmark
-    ? {
-        ...makeRow(
-          'zeromask-eval',
-          innResult.zeroMaskBenchmark.compressedBytes,
-          innResult.zeroMaskBenchmark.rawBytes,
-          innResult.zeroMaskBenchmark.psnrFull,
-          innResult.zeroMaskBenchmark.psnrBrain,
-          innResult.zeroMaskBenchmark.ssimFull,
-          innResult.zeroMaskBenchmark.ssimBrain,
-          innResult.zeroMaskBenchmark.maxDiff,
-          innResult.zeroMaskBenchmark.codec ||
-            innResult.zeroMaskBenchmark.checkpoint ||
-            'ZeroMaskCNN'
-        ),
-        exactBitwise: innResult.zeroMaskBenchmark.exactBitwise,
-      }
-    : {
-        ...makeRow(
-          'zeromask-eval',
-          innResult.innOnlyBytes ?? innResult.compressedBytes,
-          innResult.rawBytes,
-          innResult.psnrFull,
-          innResult.psnrBrain,
-          innResult.ssimFull,
-          innResult.ssimBrain,
-          innResult.maxDiff,
-          'INN (Lossless)'
-        ),
-        exactBitwise: innResult.exactBitwise ?? innResult.maxDiff === 0,
-      };
-
   return {
     'inn-eval': {
       ...makeRow(
         'inn-eval',
-        innResult.innOnlyBytes ?? innResult.compressedBytes,
+        innResult.compressedBytes,
         innResult.rawBytes,
         innResult.psnrFull,
         innResult.psnrBrain,
@@ -963,7 +845,6 @@ export async function runFairImageBenchmarks(
       diffBits: innResult.diffBits,
       exactBitwise: innResult.exactBitwise ?? innResult.maxDiff === 0,
     },
-    'zeromask-eval': zmRow,
     'uint32-eval': makeRow(
       'uint32-eval',
       uint32Bytes,
