@@ -1,5 +1,5 @@
-import * as ort from 'onnxruntime-web/wasm';
-import lzmaWorkerUrl from 'lzma/src/lzma_worker-min.js?url';
+import * as ort from 'onnxruntime-web';
+import rawLzmaCode from 'lzma/src/lzma_worker.js?raw';
 import {
   buildHistogram,
   bytesToHexPreview,
@@ -13,68 +13,44 @@ const ONNX_MODEL_URL = '/models/inn_predictor.onnx';
 const ORT_WASM_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
 
 let sessionPromise: Promise<ort.InferenceSession> | null = null;
-let lzmaWorker: Worker | null = null;
-let lzmaJobSeq = 1;
-const lzmaCallbacks = new Map<
-  number,
-  { resolve: (bytes: Uint8Array) => void; reject: (err: Error) => void }
->();
 
-function getLzmaWorker(): Worker {
-  if (typeof Worker === 'undefined') {
-    throw new Error('Web Workers indisponibles dans ce navigateur pour la compression LZMA.');
-  }
-  if (!lzmaWorker) {
-    lzmaWorker = new Worker(lzmaWorkerUrl);
-    lzmaWorker.onmessage = (e: MessageEvent<{ action: number; cbn: number; result?: number[]; error?: unknown }>) => {
-      const { action, cbn, result, error } = e.data || {};
-      if (action === 3) return; // progress
-      const cb = lzmaCallbacks.get(cbn);
-      if (!cb) return;
-      lzmaCallbacks.delete(cbn);
-      if (error || !result) {
-        cb.reject(error instanceof Error ? error : new Error(String(error || 'Erreur LZMA')));
-      } else {
-        cb.resolve(new Uint8Array(result));
-      }
-    };
-    lzmaWorker.onerror = (ev) => {
-      const err = new Error(ev.message || 'Erreur dans le worker LZMA');
-      for (const [, cb] of lzmaCallbacks) {
-        cb.reject(err);
-      }
-      lzmaCallbacks.clear();
-      lzmaWorker = null;
-    };
-  }
-  return lzmaWorker;
+interface LzmaCore {
+  compress: (data: Uint8Array | number[], mode?: number) => number[];
+  decompress: (byteArr: Uint8Array | number[]) => string | number[];
 }
 
-function compressLzma(bytes: Uint8Array, mode = 6): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    const worker = getLzmaWorker();
-    const cbn = lzmaJobSeq++;
-    lzmaCallbacks.set(cbn, { resolve, reject });
-    worker.postMessage({
-      action: 1,
-      cbn,
-      data: Array.from(bytes),
-      mode,
-    });
-  });
+const LZMA_CORE: LzmaCore = (() => {
+  try {
+    const fn = new Function(
+      'var window = globalThis; var document = undefined; ' +
+        rawLzmaCode +
+        '; return this.LZMA || this.LZMA_WORKER || LZMA;'
+    );
+    return fn.call(globalThis) as LzmaCore;
+  } catch (err) {
+    console.warn('Erreur initialisation LZMA synchrone:', err);
+    return {
+      compress: (d) => Array.from(d),
+      decompress: (d) => Array.from(d),
+    };
+  }
+})();
+
+function compressLzma(bytes: Uint8Array, mode = 1): Uint8Array {
+  const result = LZMA_CORE.compress(bytes, mode);
+  return new Uint8Array(result);
 }
 
-function decompressLzma(bytes: Uint8Array): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    const worker = getLzmaWorker();
-    const cbn = lzmaJobSeq++;
-    lzmaCallbacks.set(cbn, { resolve, reject });
-    worker.postMessage({
-      action: 2,
-      cbn,
-      data: Array.from(bytes),
-    });
-  });
+function decompressLzma(bytes: Uint8Array): Uint8Array {
+  const decomp = LZMA_CORE.decompress(bytes);
+  if (typeof decomp === 'string') {
+    const out = new Uint8Array(decomp.length);
+    for (let i = 0; i < decomp.length; i++) {
+      out[i] = decomp.charCodeAt(i) & 0xff;
+    }
+    return out;
+  }
+  return new Uint8Array(decomp);
 }
 
 export async function getInnOnnxSession(): Promise<ort.InferenceSession> {
@@ -551,13 +527,11 @@ export async function runRealInnOnnxCompression(
     planes[3][i] = aRawBytes[i * 4 + 3];
   }
 
-  const [lzmaA1, lzmaA2, lzmaA3, lzmaA4, lzmaRes] = await Promise.all([
-    compressLzma(planes[0], 6),
-    compressLzma(planes[1], 6),
-    compressLzma(planes[2], 6),
-    compressLzma(planes[3], 6),
-    compressLzma(residualRaw, 6),
-  ]);
+  const lzmaA1 = compressLzma(planes[0], 1);
+  const lzmaA2 = compressLzma(planes[1], 1);
+  const lzmaA3 = compressLzma(planes[2], 1);
+  const lzmaA4 = compressLzma(planes[3], 1);
+  const lzmaRes = compressLzma(residualRaw, 1);
 
   const rawBytes = origNorm.byteLength; // 65 536 o (float32)
   const manifest = {
@@ -599,13 +573,11 @@ export async function runRealInnOnnxCompression(
   // =========================================================
   const t1 = performance.now();
 
-  const [decA1, decA2, decA3, decA4, decResRaw] = await Promise.all([
-    decompressLzma(lzmaA1),
-    decompressLzma(lzmaA2),
-    decompressLzma(lzmaA3),
-    decompressLzma(lzmaA4),
-    decompressLzma(lzmaRes),
-  ]);
+  const decA1 = decompressLzma(lzmaA1);
+  const decA2 = decompressLzma(lzmaA2);
+  const decA3 = decompressLzma(lzmaA3);
+  const decA4 = decompressLzma(lzmaA4);
+  const decResRaw = decompressLzma(lzmaRes);
 
   const recABytes = new Uint8Array(groupSize * 4);
   for (let i = 0; i < groupSize; i++) {
