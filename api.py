@@ -14,9 +14,9 @@ import io
 import json
 import lzma
 import os
+import struct
 import sys
 import time
-import zipfile
 import zlib
 from pathlib import Path
 from typing import Any, Optional
@@ -166,7 +166,7 @@ def health():
         "ok": MODEL is not None,
         "checkpoint": str(CHECKPOINT_PATH.relative_to(REPO_ROOT)) if CHECKPOINT_PATH else None,
         "device": str(DEVICE),
-        "format": "IRM-INN-LZMA-v1",
+        "format": "IRM-INN-LZMA-v2",
         "hasTrainingHistory": len(TRAINING_HISTORY) > 0,
         "error": LOAD_ERROR,
     }
@@ -194,8 +194,9 @@ async def compress(file: UploadFile = File(...)):
             arr = np.load(io.BytesIO(content)).astype(np.float32)
             if arr.ndim > 2:
                 arr = np.squeeze(arr)
-            if arr.max() > 1.0:
-                arr = arr / 255.0
+            max_val = float(arr.max()) if arr.size > 0 else 0.0
+            if max_val > 1.0:
+                arr = arr / (max_val if max_val > 255.0 else 255.0)
             arr = np.clip(arr, 0.0, 1.0).astype(np.float32)
             if arr.shape != (size, size):
                 orig_norm = np.array(
@@ -225,47 +226,37 @@ async def compress(file: UploadFile = File(...)):
             t0 = time.perf_counter()
             A_encoded, residual = MODEL.encode(x)
 
-            # Format exact IRM-INN-LZMA-v1 : 4 plans d'octets pour A_encoded + résidu 30 bits + LZMA (.xz)
+            # Format compact sans perte IRM-INN-LZMA-v2 :
+            # 4 plans d'octets de A_encoded + 4 plans d'octets du résidu dans 1 seul flux LZMA (preset=9)
             A_bytes = (
                 A_encoded.detach().cpu().contiguous().numpy().astype(np.float32).reshape(-1).view(np.uint8).reshape(-1, 4)
             )
             res_u32 = residual.detach().cpu().contiguous().numpy().astype(np.uint32).reshape(-1)
-            use_30bits = bool(res_u32.size == 0 or res_u32.max() < (1 << 30))
-            if use_30bits:
-                res_bits = np.unpackbits(res_u32.view(np.uint8).reshape(-1, 4)[:, ::-1], axis=1)[:, 2:].reshape(-1)
-                res_raw = np.packbits(res_bits).tobytes()
-            else:
-                res_raw = res_u32.tobytes()
+            res_bytes = np.ascontiguousarray(res_u32).view(np.uint8).reshape(-1, 4)
 
-            container_buf = io.BytesIO()
-            with zipfile.ZipFile(container_buf, "w", compression=zipfile.ZIP_STORED) as zf:
-                manifest = {
-                    "format": "IRM-INN-LZMA-v1",
-                    "images": 1,
-                    "input_shape": list(x.shape),
-                    "input_dtype": "float32",
-                    "original_tensor_bytes": raw_bytes,
-                    "residual_bits": 30 if use_30bits else 32,
-                    "streams": [],
-                }
-                for plane_idx in range(4):
-                    xz_data = lzma.compress(A_bytes[:, plane_idx].tobytes(), preset=6)
-                    member = f"A_byte_{plane_idx + 1}.dat.xz"
-                    zf.writestr(member, xz_data)
-                    manifest["streams"].append({"member": member, "compressed_bytes": len(xz_data)})
-
-                res_name = "residual_30bits.dat.xz" if use_30bits else "residual_32bits.dat.xz"
-                res_xz = lzma.compress(res_raw, preset=6)
-                zf.writestr(res_name, res_xz)
-                manifest["streams"].append({"member": res_name, "compressed_bytes": len(res_xz)})
-                zf.writestr("manifest.json", json.dumps(manifest, indent=2))
-
-            compressed_bytes_data = container_buf.getvalue()
+            raw_planes = (
+                b"".join(A_bytes[:, idx].tobytes() for idx in range(4))
+                + b"".join(res_bytes[:, idx].tobytes() for idx in range(4))
+            )
+            lzma_stream = lzma.compress(raw_planes, format=lzma.FORMAT_ALONE, preset=9)
+            header = struct.pack("<4sHBB", b"IRML", size, 2, 0)
+            compressed_bytes_data = header + lzma_stream
             encode_ms = (time.perf_counter() - t0) * 1000.0
 
             t1 = time.perf_counter()
-            residual_for_decode = residual.to(torch.int64)
-            reconstructed = MODEL.decode(A_encoded, residual_for_decode)
+            dec_planes = lzma.decompress(compressed_bytes_data[8:], format=lzma.FORMAT_ALONE)
+            n_grp = A_bytes.shape[0]
+            dec_a_u8 = np.column_stack(
+                [np.frombuffer(dec_planes, dtype=np.uint8, count=n_grp, offset=idx * n_grp) for idx in range(4)]
+            )
+            dec_r_u8 = np.column_stack(
+                [np.frombuffer(dec_planes, dtype=np.uint8, count=n_grp, offset=(4 + idx) * n_grp) for idx in range(4)]
+            )
+            dec_a_f32 = np.ascontiguousarray(dec_a_u8).reshape(-1).view(np.float32)
+            dec_r_u32 = np.ascontiguousarray(dec_r_u8).reshape(-1).view(np.uint32)
+            a_dec_tensor = torch.from_numpy(dec_a_f32.copy()).reshape(A_encoded.shape).to(DEVICE, dtype=torch.float32)
+            residual_for_decode = torch.from_numpy(dec_r_u32.astype(np.int64)).reshape(residual.shape).to(DEVICE, dtype=torch.int64)
+            reconstructed = MODEL.decode(a_dec_tensor, residual_for_decode)
             decode_ms = (time.perf_counter() - t1) * 1000.0
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Erreur du modèle PyTorch : {exc}") from exc
