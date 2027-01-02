@@ -63,6 +63,7 @@ export function StudioSection({
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [result, setResult] = useState<CompressionRunResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [showBrainContour, setShowBrainContour] = useState<boolean>(false);
   const [showModelInput128, setShowModelInput128] = useState<boolean>(true);
   const [copiedHex, setCopiedHex] = useState<boolean>(false);
@@ -87,12 +88,36 @@ export function StudioSection({
     let active = true;
     setIsRunning(true);
     setErrorMsg(null);
+    setNoticeMsg(null);
 
-    const runPromise = CONFIGURED_API_URL
-      ? runRemoteApiCompression(uploadedFile, CONFIGURED_API_URL, 0.05)
-      : runMriCompressionPipeline(uploadedUrl, 'inn-xor', 90, 0.05);
+    const runWithFallback = async (): Promise<CompressionRunResult> => {
+      if (!CONFIGURED_API_URL) {
+        return runMriCompressionPipeline(uploadedUrl, 'inn-xor', 90, 0.05);
+      }
+      try {
+        return await runRemoteApiCompression(uploadedFile, CONFIGURED_API_URL, 0.05);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        const isNetworkErr =
+          err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(msg);
+        if (isNetworkErr && uploadedUrl !== 'npy-remote') {
+          if (active) {
+            setNoticeMsg(
+              `Serveur Python (VITE_API_URL) hors ligne ou injoignable — traitement effectué en mode local sans perte du navigateur.`
+            );
+          }
+          return runMriCompressionPipeline(uploadedUrl, 'inn-xor', 90, 0.05);
+        }
+        if (isNetworkErr) {
+          throw new Error(
+            'Serveur Python (api.py) injoignable sur VITE_API_URL : démarrez api.py (ou supprimez VITE_API_URL dans Vercel).'
+          );
+        }
+        throw err;
+      }
+    };
 
-    runPromise
+    runWithFallback()
       .then((res) => {
         if (!active) return;
         const resolvedName = uploadedName || 'image_irm.png';
@@ -207,6 +232,7 @@ export function StudioSection({
     setUploadedName(null);
     setResult(null);
     setErrorMsg(null);
+    setNoticeMsg(null);
     setShowBrainContour(false);
     setShowModelInput128(true);
   };
@@ -365,6 +391,12 @@ export function StudioSection({
       {errorMsg && (
         <div className="p-4 rounded-xl border border-rose-400/50 bg-rose-50 dark:bg-rose-950/40 text-sm text-rose-800 dark:text-rose-200">
           {errorMsg}
+        </div>
+      )}
+
+      {noticeMsg && !errorMsg && (
+        <div className="p-3.5 rounded-xl border border-amber-400/45 bg-amber-50/90 dark:bg-amber-950/35 text-xs text-amber-900 dark:text-amber-200">
+          {noticeMsg}
         </div>
       )}
 
