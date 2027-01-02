@@ -109,19 +109,24 @@ export function EvaluationSection({
                 : null;
         if (!entry) return row;
 
+        const hasOpenJpeg = liveBenchmarks['jp2-eval']?.sourceLabel === 'OpenJPEG';
         const method =
           row.id === 'inn-eval'
             ? 'INN + 30 bits + LZMA'
             : row.id === 'zip-eval'
               ? 'ZIP classique (zlib-9)'
-              : 'JPEG2000 Lossless';
+              : hasOpenJpeg
+                ? 'JPEG2000 Lossless'
+                : 'UINT32 (plans float32)';
 
         const category =
           row.id === 'inn-eval'
-            ? 'Modèle PyTorch .pth (coupe Studio)'
+            ? 'Modèle INN réel (coupe Studio · 0 bit perdu)'
             : row.id === 'zip-eval'
               ? 'Sans perte générique (float32)'
-              : 'Standard médical float32';
+              : hasOpenJpeg
+                ? 'Standard médical float32'
+                : 'Plans d’octets IEEE-754 + DEFLATE';
 
         return {
           ...row,
@@ -256,11 +261,12 @@ export function EvaluationSection({
 
       const isExact = (proposedEntry.exactBitwise ?? true) && proposedEntry.maxDiff === 0;
 
+      const hasOpenJpeg = jp2.sourceLabel === 'OpenJPEG';
       const comparisonBars = [
         {
           id: 'proposed',
           label: 'INN + 30 bits + LZMA',
-          detail: 'Modèle PyTorch .pth (coupe Studio)',
+          detail: 'Modèle INN réel (coupe Studio)',
           bytes: proposedEntry.compressedBytes,
           reductionPct: proposedEntry.reductionPct,
           bpp: fmtBpp(proposedEntry.compressedBytes),
@@ -277,8 +283,8 @@ export function EvaluationSection({
         },
         {
           id: 'jp2',
-          label: 'JPEG2000 Lossless',
-          detail: 'Standard médical sans perte',
+          label: hasOpenJpeg ? 'JPEG2000 Lossless' : 'UINT32 (plans float32)',
+          detail: hasOpenJpeg ? 'Standard médical sans perte' : 'Plans IEEE-754 + DEFLATE',
           bytes: jp2.compressedBytes,
           reductionPct: jp2.reductionPct,
           bpp: fmtBpp(jp2.compressedBytes),
@@ -309,13 +315,13 @@ export function EvaluationSection({
           id: 'jp2',
           title:
             savedVsJp2 > 0
-              ? `Plus compact que JPEG2000 Lossless (${fmtPct(pctVsJp2)})`
+              ? `Plus compact que ${hasOpenJpeg ? 'JPEG2000 Lossless' : 'UINT32 (plans float32)'} (${fmtPct(pctVsJp2)})`
               : savedVsJp2 === 0
-                ? 'Égalité avec JPEG2000 Lossless'
-                : `Face à JPEG2000 Lossless : ${fmtBytes(Math.abs(savedVsJp2))}`,
+                ? `Égalité avec ${hasOpenJpeg ? 'JPEG2000 Lossless' : 'UINT32 (plans float32)'}`
+                : `Face à ${hasOpenJpeg ? 'JPEG2000 Lossless' : 'UINT32 (plans float32)'} : ${fmtBytes(Math.abs(savedVsJp2))}`,
           subtitle:
             savedVsJp2 >= 0
-              ? `${fmtBytes(savedVsJp2)} économisés sur cette coupe face au standard médical sans perte.`
+              ? `${fmtBytes(savedVsJp2)} économisés sur cette coupe face à cette baseline sans perte.`
               : `${fmtBytes(proposedEntry.compressedBytes)} contre ${fmtBytes(jp2.compressedBytes)} sur cette coupe.`,
           badge: savedVsJp2 >= 0 ? 'Avantage' : 'Comparé',
           tone: savedVsJp2 >= 0 ? ('good' as const) : ('neutral' as const),
@@ -337,7 +343,7 @@ export function EvaluationSection({
 
       return {
         isLiveCoupe: true,
-        gainLabel: 'Gain vs JPEG2000 Lossless',
+        gainLabel: hasOpenJpeg ? 'Gain vs JPEG2000 Lossless' : 'Gain vs UINT32 (float32)',
         gainPct: pctVsJp2,
         gainBytes: savedVsJp2,
         gainUnit: 'o',
@@ -626,7 +632,7 @@ export function EvaluationSection({
             )}
             {isRealApiRun && latestFileName && proposedEntry ? (
               <span className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
-                Synchronisé (API .pth) : {latestFileName} · base float32 (
+                Synchronisé (Modèle réel) : {latestFileName} · base float32 (
                 {proposedEntry.rawBytes.toLocaleString('fr-FR')} o)
               </span>
             ) : (
