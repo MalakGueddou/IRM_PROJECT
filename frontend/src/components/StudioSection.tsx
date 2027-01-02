@@ -65,7 +65,7 @@ export function StudioSection({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [showBrainContour, setShowBrainContour] = useState<boolean>(false);
-  const [showModelInput128, setShowModelInput128] = useState<boolean>(true);
+  const [showModelInput128, setShowModelInput128] = useState<boolean>(false);
   const [copiedHex, setCopiedHex] = useState<boolean>(false);
 
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -92,16 +92,43 @@ export function StudioSection({
 
     const runRealModel = async (): Promise<CompressionRunResult> => {
       const previewSrc = uploadedUrl === 'npy-remote' ? null : uploadedUrl;
-      if (!CONFIGURED_API_URL) {
+
+      let targetApiUrl = CONFIGURED_API_URL;
+      if (
+        !targetApiUrl &&
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+      ) {
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 500);
+          const healthRes = await fetch('http://127.0.0.1:8000/health', { signal: ctrl.signal });
+          clearTimeout(tid);
+          if (healthRes.ok) {
+            const hJson = (await healthRes.json()) as { ok?: boolean };
+            if (hJson.ok) targetApiUrl = 'http://127.0.0.1:8000';
+          }
+        } catch {
+          // Pas de serveur FastAPI local démarré sur :8000 -> exécution ONNX navigateur
+        }
+      }
+
+      if (!targetApiUrl) {
         return runRealInnOnnxCompression(uploadedFile, previewSrc, 0.05);
       }
+
       try {
-        return await runRemoteApiCompression(uploadedFile, CONFIGURED_API_URL, 0.05);
+        return await runRemoteApiCompression(uploadedFile, targetApiUrl, 0.05);
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
         const isNetworkErr =
-          err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(msg);
+          err instanceof TypeError || /failed to fetch|networkerror|load failed|abort/i.test(msg);
         if (isNetworkErr) {
+          if (active && CONFIGURED_API_URL) {
+            setNoticeMsg(
+              'Le backend PyTorch distant ne répond pas — exécution locale via votre modèle exporté ONNX (poids exacts .pth) + LZMA.'
+            );
+          }
           return runRealInnOnnxCompression(uploadedFile, previewSrc, 0.05);
         }
         throw err;
@@ -156,29 +183,33 @@ export function StudioSection({
 
   useEffect(() => {
     if (!result || !uploadedUrl) return;
-    if (origCanvasRef.current) {
-      renderArrayToCanvas(origCanvasRef.current, result.originalNorm, result.size);
-    }
-    if (reconCanvasRef.current) {
-      renderArrayToCanvas(reconCanvasRef.current, result.reconstructedU8, result.size, {
-        brainMask: result.brainMask,
-        showMaskOutline: showBrainContour,
-      });
-    }
-    if (diffCanvasRef.current) {
-      renderDiffHeatmapToCanvas(
-        diffCanvasRef.current,
-        result.originalNorm,
-        result.reconstructedU8,
-        result.size,
-        { gain: 16 }
-      );
-    }
+    const timer = setTimeout(() => {
+      if (origCanvasRef.current) {
+        renderArrayToCanvas(origCanvasRef.current, result.originalNorm, result.size);
+      }
+      if (reconCanvasRef.current) {
+        renderArrayToCanvas(reconCanvasRef.current, result.reconstructedU8, result.size, {
+          brainMask: result.brainMask,
+          showMaskOutline: showBrainContour,
+        });
+      }
+      if (diffCanvasRef.current) {
+        renderDiffHeatmapToCanvas(
+          diffCanvasRef.current,
+          result.originalNorm,
+          result.reconstructedU8,
+          result.size,
+          { gain: 16 }
+        );
+      }
+    }, 16);
+    return () => clearTimeout(timer);
   }, [result, uploadedUrl, showBrainContour, showModelInput128]);
 
   const acceptFile = (file: File) => {
     const isNpy = file.name.toLowerCase().endsWith('.npy');
-    if (!isNpy && !file.type.startsWith('image/')) {
+    const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|tif?f)$/i.test(file.name);
+    if (!isNpy && !isImage) {
       setErrorMsg('Veuillez importer une image PNG, JPG, WebP ou une matrice NumPy (.npy).');
       return;
     }
@@ -474,8 +505,8 @@ export function StudioSection({
                 />
               </div>
             ) : (
-              <div className="aspect-square max-w-[256px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15 flex items-center justify-center">
-                {uploadedUrl !== 'npy-remote' && (!result || !showModelInput128) ? (
+              <div className="aspect-square max-w-[256px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15 flex items-center justify-center relative">
+                {uploadedUrl && uploadedUrl !== 'npy-remote' && !showModelInput128 ? (
                   <img
                     src={uploadedUrl}
                     alt={uploadedName || 'Aperçu image IRM'}
@@ -488,7 +519,9 @@ export function StudioSection({
                   />
                 ) : (
                   <span className="text-xs font-mono text-slate-400 px-4 text-center">
-                    {isRunning ? 'Chargement matrice .npy…' : 'Aperçu indisponible'}
+                    {uploadedUrl === 'npy-remote'
+                      ? (isRunning ? 'Chargement matrice .npy…' : 'Matrice .npy prête')
+                      : (isRunning ? 'Traitement de l’image…' : 'Aperçu indisponible')}
                   </span>
                 )}
               </div>
