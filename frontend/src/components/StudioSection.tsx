@@ -23,7 +23,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { BRAIN_ASSETS } from '../data/projectData';
+import { BRAIN_ASSETS, INN_TEST_LOSS, INN_TEST_SUMMARY } from '../data/projectData';
+import { ChartTooltip } from './ChartTooltip';
 import {
   CompressionRunResult,
   computeMse,
@@ -207,7 +208,7 @@ export function StudioSection({
     setResult(null);
     setErrorMsg(null);
     setShowBrainContour(false);
-    setShowModelInput128(false);
+    setShowModelInput128(true);
   };
 
   const copyHexPreview = async () => {
@@ -226,20 +227,50 @@ export function StudioSection({
 
   const gridColor = isDark ? 'rgba(196,181,253,0.12)' : '#E2E8F0';
   const axisColor = isDark ? '#A5B4FC' : '#475569';
-  const tooltipStyle = {
-    backgroundColor: isDark ? '#0B0D20' : '#FFFFFF',
-    borderColor: isDark ? 'rgba(196,181,253,0.28)' : '#CBD5E1',
-    borderRadius: '10px',
-    fontSize: '12px',
-    color: isDark ? '#F1F5F9' : '#0F172A',
-  };
 
   const sizeChartData = result
     ? [
-        { name: 'Originale', octets: result.rawBytes },
-        { name: 'Compressée', octets: result.compressedBytes },
-        { name: 'Économisés', octets: Math.max(0, result.rawBytes - result.compressedBytes) },
+        {
+          name: 'Originale',
+          octets: result.rawBytes,
+          barColor: isDark ? '#64748B' : '#94A3B8',
+          textColor: isDark ? '#CBD5E1' : '#475569',
+        },
+        {
+          name: 'Compressée',
+          octets: result.compressedBytes,
+          barColor: isDark ? '#8B5CF6' : '#6D28D9',
+          textColor: isDark ? '#C4B5FD' : '#6D28D9',
+        },
+        {
+          name: 'Économisés',
+          octets: Math.max(0, result.rawBytes - result.compressedBytes),
+          barColor: isDark ? '#2DD4BF' : '#0D9488',
+          textColor: isDark ? '#2DD4BF' : '#0D9488',
+        },
       ]
+    : [];
+
+  const histogramChartData = result
+    ? result.histogram.map((entry) => ({
+        ...entry,
+        barColor:
+          entry.rangeStart >= 16
+            ? isDark
+              ? '#2DD4BF'
+              : '#0D9488'
+            : isDark
+              ? '#334155'
+              : '#94A3B8',
+        textColor:
+          entry.rangeStart >= 16
+            ? isDark
+              ? '#2DD4BF'
+              : '#0D9488'
+            : isDark
+              ? '#CBD5E1'
+              : '#475569',
+      }))
     : [];
 
   const mse = result ? computeMse(result.originalNorm, result.reconstructedNorm) : null;
@@ -252,15 +283,26 @@ export function StudioSection({
       <section className="grid grid-cols-1 md:grid-cols-12 items-center gap-6 py-2">
         <div className="md:col-span-7 space-y-3.5">
           <div className="text-[11px] font-mono tracking-wider uppercase text-teal-600 dark:text-teal-300/90">
-            Compression sans perte · 128 × 128
+            Auto-encodeur INN sans perte · Plans d’octets + 30 bits + LZMA · 128 × 128
           </div>
           <h1 className="font-display text-3xl sm:text-[42px] font-medium tracking-tight text-slate-900 dark:text-white leading-[1.1] [text-wrap:balance]">
             Studio de compression IRM
           </h1>
           <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-300 max-w-xl leading-relaxed">
             Importez une coupe IRM pour mesurer immédiatement le taux de compression, la
-            reconstruction, la perte et la différence exacte avec l’image originale.
+            reconstruction bit-à-bit, la perte MSE et la différence exacte avec l’image originale.
           </p>
+          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+            Référence test ({INN_TEST_SUMMARY.imagesTested} coupes) :{' '}
+            <span className="text-teal-600 dark:text-teal-300 font-semibold">
+              {INN_TEST_SUMMARY.lzmaReduction} (LZMA)
+            </span>{' '}
+            · Test Loss MSE :{' '}
+            <span className="text-violet-600 dark:text-violet-300 font-semibold">
+              {INN_TEST_LOSS}
+            </span>{' '}
+            · 0 bit perdu
+          </div>
         </div>
 
         <div className="md:col-span-5 relative flex items-center justify-center">
@@ -297,11 +339,6 @@ export function StudioSection({
           <div className="text-xl font-mono font-semibold tabular-nums text-violet-700 dark:text-violet-300 truncate">
             {result ? `${result.compressedBytes.toLocaleString('fr-FR')} o` : '—'}
           </div>
-          {result?.activeModelLabel && (
-            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-              {result.activeModelLabel}
-            </div>
-          )}
         </div>
 
         <div className="glass-panel rounded-xl p-5 space-y-2">
@@ -312,11 +349,6 @@ export function StudioSection({
           <div className="text-xl font-mono font-semibold tabular-nums text-slate-900 dark:text-white truncate">
             {result ? `${result.reductionPct.toFixed(1).replace('.', ',')} %` : '—'}
           </div>
-          {result?.innOnlyBytes !== undefined && result.innOnlyBytes !== result.compressedBytes && (
-            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate tabular-nums">
-              INN seul : {result.innOnlyBytes.toLocaleString('fr-FR')} o
-            </div>
-          )}
         </div>
 
         <div className="glass-panel rounded-xl p-5 space-y-2">
@@ -723,13 +755,20 @@ export function StudioSection({
                     />
                     <Tooltip
                       cursor={{ fill: isDark ? 'rgba(167,139,250,0.08)' : 'rgba(15,23,42,0.04)' }}
-                      contentStyle={tooltipStyle}
-                      formatter={(v: unknown) => [`${Number(v).toLocaleString('fr-FR')} octets`, 'Volume']}
+                      content={
+                        <ChartTooltip
+                          isDark={isDark}
+                          valueFormatter={(v) => [
+                            `${Number(v).toLocaleString('fr-FR')} octets`,
+                            'Volume',
+                          ]}
+                        />
+                      }
                     />
                     <Bar dataKey="octets" radius={[8, 8, 0, 0]} maxBarSize={68}>
-                      <Cell fill={isDark ? '#64748B' : '#94A3B8'} />
-                      <Cell fill={isDark ? '#8B5CF6' : '#6D28D9'} />
-                      <Cell fill={isDark ? '#2DD4BF' : '#0D9488'} />
+                      {sizeChartData.map((entry) => (
+                        <Cell key={entry.name} fill={entry.barColor} />
+                      ))}
                     </Bar>
                   </BarChart>
                 </ResponsiveContainer>
@@ -747,7 +786,7 @@ export function StudioSection({
               </div>
               <div className="h-52 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={result.histogram} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                  <BarChart data={histogramChartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     <XAxis
                       dataKey="rangeStart"
@@ -763,24 +802,17 @@ export function StudioSection({
                     />
                     <Tooltip
                       cursor={{ fill: isDark ? 'rgba(45,212,191,0.08)' : 'rgba(15,23,42,0.04)' }}
-                      contentStyle={tooltipStyle}
-                      formatter={(v: unknown) => [`${Number(v).toLocaleString('fr-FR')} px`, 'Pixels']}
-                      labelFormatter={(l) => `Intensité ${l}–${Math.min(255, Number(l) + 7)}`}
+                      content={
+                        <ChartTooltip
+                          isDark={isDark}
+                          labelFormatter={(l) => `Intensité ${l}–${Math.min(255, Number(l) + 7)}`}
+                          valueFormatter={(v) => [`${Number(v).toLocaleString('fr-FR')} px`, 'Pixels']}
+                        />
+                      }
                     />
                     <Bar dataKey="count" radius={[3, 3, 0, 0]}>
-                      {result.histogram.map((entry) => (
-                        <Cell
-                          key={entry.bin}
-                          fill={
-                            entry.rangeStart >= 16
-                              ? isDark
-                                ? '#2DD4BF'
-                                : '#0D9488'
-                              : isDark
-                                ? '#334155'
-                                : '#94A3B8'
-                          }
-                        />
+                      {histogramChartData.map((entry) => (
+                        <Cell key={entry.bin} fill={entry.barColor} />
                       ))}
                     </Bar>
                   </BarChart>

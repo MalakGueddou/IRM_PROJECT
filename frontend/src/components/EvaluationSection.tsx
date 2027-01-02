@@ -18,10 +18,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { DEFAULT_EVAL_ROWS, EvalRow, ParsedEvalPatch } from '../data/projectData';
+import { DEFAULT_EVAL_ROWS, EvalRow, INN_TEST_SUMMARY, ParsedEvalPatch } from '../data/projectData';
 import { LiveBenchmarkRow } from '../utils/mriProcessing';
+import { ChartTooltip } from './ChartTooltip';
 
-const EVAL_KEY = 'bmcs_eval_rows_v5';
+const EVAL_KEY = 'bmcs_eval_rows_v6';
 
 type ChartMetric = 'reductionPct' | 'psnrBrain' | 'psnrFull' | 'ssimBrain' | 'bpp';
 
@@ -86,15 +87,6 @@ export function EvaluationSection({
   const proposedEntry = useMemo(() => {
     if (!liveBenchmarks) return null;
     const inn = liveBenchmarks['inn-eval'];
-    const zm = liveBenchmarks['zeromask-eval'];
-    if (
-      zm &&
-      zm.exactBitwise !== false &&
-      zm.compressedBytes > 0 &&
-      zm.compressedBytes < inn.compressedBytes
-    ) {
-      return { ...zm, label: 'ZeroMaskCNN', innBytes: inn.compressedBytes };
-    }
     return { ...inn, label: 'INN (Lossless)', innBytes: inn.compressedBytes };
   }, [liveBenchmarks]);
 
@@ -188,19 +180,29 @@ export function EvaluationSection({
   }, [liveBenchmarks, proposedEntry]);
 
   const chartData = useMemo(() => {
-    if (activeMetric === 'bpp') {
-      if (!bppByRowId) return [];
-      return rows
-        .map((r) => ({ method: r.method, value: Number((bppByRowId[r.id] ?? 0).toFixed(2)) }))
-        .filter((d) => Number.isFinite(d.value) && d.value > 0);
-    }
-    return rows
-      .map((r) => {
-        const parsed = parseFloat(r[activeMetric].replace(',', '.').replace('%', ''));
-        return { method: r.method, value: Number.isFinite(parsed) ? parsed : null };
-      })
-      .filter((d): d is { method: string; value: number } => d.value !== null);
-  }, [rows, activeMetric, bppByRowId]);
+    const barPalette = isDark ? ['#8B5CF6', '#2DD4BF', '#60A5FA'] : ['#6D28D9', '#0D9488', '#2563EB'];
+    const textPalette = isDark ? ['#C4B5FD', '#2DD4BF', '#60A5FA'] : ['#6D28D9', '#0D9488', '#2563EB'];
+
+    const base =
+      activeMetric === 'bpp'
+        ? !bppByRowId
+          ? []
+          : rows
+              .map((r) => ({ method: r.method, value: Number((bppByRowId[r.id] ?? 0).toFixed(2)) }))
+              .filter((d) => Number.isFinite(d.value) && d.value > 0)
+        : rows
+            .map((r) => {
+              const parsed = parseFloat(r[activeMetric].replace(',', '.').replace('%', ''));
+              return { method: r.method, value: Number.isFinite(parsed) ? parsed : null };
+            })
+            .filter((d): d is { method: string; value: number } => d.value !== null);
+
+    return base.map((d, idx) => ({
+      ...d,
+      barColor: barPalette[idx % barPalette.length],
+      textColor: textPalette[idx % textPalette.length],
+    }));
+  }, [rows, activeMetric, bppByRowId, isDark]);
 
   const infiniteMethods = useMemo(() => {
     if (activeMetric !== 'psnrBrain' && activeMetric !== 'psnrFull') return [];
@@ -230,7 +232,7 @@ export function EvaluationSection({
     const comparisonBars = [
       {
         id: 'proposed',
-        label: 'INN + ZeroMask',
+        label: 'INN (Lossless)',
         detail: proposedEntry.label,
         bytes: proposedEntry.compressedBytes,
         reductionPct: proposedEntry.reductionPct,
@@ -264,15 +266,15 @@ export function EvaluationSection({
         id: 'learned',
         title: 'Adapté aux IRM cérébrales (appris sur IXI-T1)',
         subtitle:
-          'Contrairement à ZIP et JPEG2000 (algorithmes génériques), votre modèle exploite la structure du cerveau et le fond noir via PixelUnshuffle + ZeroMaskCNN (11 848 params · 0,048 MB).',
+          'Contrairement à ZIP et JPEG2000 (algorithmes génériques), votre modèle INN exploite la structure du cerveau et le fond noir via PixelUnshuffle.',
         badge: 'IA médicale',
         tone: 'good' as const,
       },
       {
         id: 'correction',
-        title: 'Masque de correction exact (0 bit perdu)',
+        title: 'Reconstruction exacte (0 bit perdu)',
         subtitle:
-          'Seul votre pipeline combine prédiction neuronale et correction XOR réversible : PSNR ∞ et diff max 0 (ablation 6 177 img : −0,50 % vs baseline contre +6,19 % sans correction).',
+          'Votre pipeline INN garantit une fidélité bit-à-bit parfaite : PSNR ∞ et diff max 0.',
         badge: isExact ? '0 erreur' : 'Vérif.',
         tone: isExact ? ('good' as const) : ('neutral' as const),
       },
@@ -300,7 +302,7 @@ export function EvaluationSection({
         subtitle:
           savedVsZip >= 0
             ? `${fmtBytes(savedVsZip)} gagnés face à ZIP (même base float32 : ${fmtBytes(rawBytes)} → ${fmtBytes(proposedEntry.compressedBytes)}).`
-            : `Votre modèle : ${fmtBytes(proposedEntry.compressedBytes)} · ZIP : ${fmtBytes(zip.compressedBytes)} (réseau léger : 0,048 MB).`,
+            : `Votre modèle : ${fmtBytes(proposedEntry.compressedBytes)} · ZIP : ${fmtBytes(zip.compressedBytes)} (réseau léger : 58,28 Ko).`,
         badge: fmtBpp(proposedEntry.compressedBytes),
         tone: savedVsZip >= 0 ? ('good' as const) : ('neutral' as const),
       },
@@ -346,13 +348,6 @@ export function EvaluationSection({
 
   const gridColor = isDark ? 'rgba(196,181,253,0.12)' : '#E2E8F0';
   const axisColor = isDark ? '#A5B4FC' : '#475569';
-  const tooltipStyle = {
-    backgroundColor: isDark ? '#0B0D20' : '#FFFFFF',
-    borderColor: isDark ? 'rgba(196,181,253,0.28)' : '#CBD5E1',
-    borderRadius: '10px',
-    fontSize: '12px',
-    color: isDark ? '#F1F5F9' : '#0F172A',
-  };
 
   return (
     <div className="space-y-8 animate-stage-settle">
@@ -366,9 +361,10 @@ export function EvaluationSection({
             Évaluation &amp; comparaison
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            Comparaison automatique strictement sans perte de{' '}
-            <span className="font-semibold">INN + ZeroMask (Lossless)</span> face à{' '}
-            <span className="font-semibold">ZIP</span> et{' '}
+            Comparaison strictement sans perte de{' '}
+            <span className="font-semibold">INN + 30 bits + LZMA</span> face à{' '}
+            <span className="font-semibold">ZIP classique</span>,{' '}
+            <span className="font-semibold">INN + ZIP</span> et{' '}
             <span className="font-semibold">JPEG2000 Lossless</span> (PSNR, SSIM masque cerveau{' '}
             <span className="font-mono">img &gt; 0.05</span> et débit{' '}
             <span className="font-mono">bits/pixel</span>).
@@ -404,6 +400,43 @@ export function EvaluationSection({
           </button>
         </div>
       </header>
+
+      {/* Official 6,248-image Dataset Benchmark Banner */}
+      <section className="glass-panel rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="space-y-1">
+          <div className="text-[11px] font-mono uppercase tracking-wider text-teal-600 dark:text-teal-300">
+            Jeu de test officiel ({INN_TEST_SUMMARY.imagesTested} coupes)
+          </div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-white">
+            INN + 30 bits + LZMA : {INN_TEST_SUMMARY.lzmaReduction}
+          </div>
+          <div className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+            {INN_TEST_SUMMARY.lzmaSize} ({INN_TEST_SUMMARY.lzmaRatio}) · {INN_TEST_SUMMARY.lzmaWithModelReduction} avec .pth
+          </div>
+        </div>
+        <div className="space-y-1">
+          <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Baseline sans IA (même base)
+          </div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-white">
+            ZIP classique : {INN_TEST_SUMMARY.zipClassicReduction}
+          </div>
+          <div className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+            {INN_TEST_SUMMARY.zipClassicSize} ({INN_TEST_SUMMARY.zipClassicRatio}) · INN + ZIP : {INN_TEST_SUMMARY.innZipReduction}
+          </div>
+        </div>
+        <div className="space-y-1">
+          <div className="text-[11px] font-mono uppercase tracking-wider text-violet-600 dark:text-violet-300">
+            Intégrité médicale bit-à-bit
+          </div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-white">
+            {INN_TEST_SUMMARY.identical} / {INN_TEST_SUMMARY.imagesTested} identiques
+          </div>
+          <div className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+            PSNR ∞ · SSIM 1,0000 · {INN_TEST_SUMMARY.diffBits} bit perdu
+          </div>
+        </div>
+      </section>
 
       {/* Live Model Advantage KPIs */}
       {modelProofs && proposedEntry && (
@@ -448,7 +481,7 @@ export function EvaluationSection({
 
           <div className="glass-panel rounded-xl p-5 space-y-2">
             <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-              <span className="text-xs font-medium">Débit INN + ZeroMask</span>
+              <span className="text-xs font-medium">Débit INN (Lossless)</span>
               <Award className="w-4 h-4 stroke-[1.6] text-violet-600 dark:text-violet-300 shrink-0" />
             </div>
             <div className="flex items-baseline justify-between gap-2">
@@ -640,22 +673,19 @@ export function EvaluationSection({
                   />
                   <Tooltip
                     cursor={{ fill: isDark ? 'rgba(167,139,250,0.08)' : 'rgba(15,23,42,0.04)' }}
-                    contentStyle={tooltipStyle}
-                    formatter={(v: unknown) => [
-                      `${Number(v).toLocaleString('fr-FR')}${metricUnit[activeMetric]}`,
-                      metricLabel[activeMetric],
-                    ]}
+                    content={
+                      <ChartTooltip
+                        isDark={isDark}
+                        valueFormatter={(v) => [
+                          `${Number(v).toLocaleString('fr-FR')}${metricUnit[activeMetric]}`,
+                          metricLabel[activeMetric],
+                        ]}
+                      />
+                    }
                   />
                   <Bar dataKey="value" radius={[8, 8, 0, 0]} maxBarSize={68}>
-                    {chartData.map((entry, idx) => (
-                      <Cell
-                        key={entry.method}
-                        fill={
-                          isDark
-                            ? ['#8B5CF6', '#2DD4BF', '#60A5FA'][idx % 3]
-                            : ['#6D28D9', '#0D9488', '#2563EB'][idx % 3]
-                        }
-                      />
+                    {chartData.map((entry) => (
+                      <Cell key={entry.method} fill={entry.barColor} />
                     ))}
                   </Bar>
                 </BarChart>

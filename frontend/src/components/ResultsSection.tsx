@@ -14,22 +14,21 @@ import {
   YAxis,
 } from 'recharts';
 import {
-  ABLATION_META,
-  ABLATION_RESULTS,
   DEFAULT_LOSS_ROWS,
   DEFAULT_MODEL_RESULTS,
+  INN_LZMA_STREAMS,
   INN_TEST_LOSS,
+  INN_TEST_SUMMARY,
   INN_TRAINING_CONFIG,
   LossEpochRow,
   ModelResultRow,
   UINT32_GLOBAL_PROOF,
-  ZEROMASK_ARCH_LAYERS,
-  ZEROMASK_META,
 } from '../data/projectData';
 import { LiveBenchmarkRow, SessionHistoryItem } from '../utils/mriProcessing';
+import { ChartTooltip } from './ChartTooltip';
 
-const LOSS_KEY = 'bmcs_loss_rows_v2';
-const RESULTS_KEY = 'bmcs_model_results_v2';
+const LOSS_KEY = 'bmcs_loss_rows_v3';
+const RESULTS_KEY = 'bmcs_model_results_v3';
 const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.trim() || '';
 
 interface ResultsSectionProps {
@@ -221,26 +220,29 @@ export function ResultsSection({
   const usingLiveMseFallback = parsedLossData.length === 0 && liveMseChartData.length > 0;
   const activeLossChartData = usingLiveMseFallback ? liveMseChartData : parsedLossData;
 
-  const parsedReductionData = useMemo(
-    () =>
-      modelRows
-        .map((r) => {
-          const val = parseFloat(r.reductionPct.replace(',', '.').replace('%', ''));
-          return { name: r.name, reduction: Number.isFinite(val) ? val : null };
-        })
-        .filter((d): d is { name: string; reduction: number } => d.reduction !== null),
-    [modelRows]
-  );
+  const parsedReductionData = useMemo(() => {
+    const barPalette = isDark
+      ? ['#8B5CF6', '#2DD4BF', '#60A5FA', '#94A3B8', '#6366F1']
+      : ['#6D28D9', '#0D9488', '#2563EB', '#64748B', '#4F46E5'];
+    const textPalette = isDark
+      ? ['#C4B5FD', '#2DD4BF', '#60A5FA', '#CBD5E1', '#818CF8']
+      : ['#6D28D9', '#0D9488', '#2563EB', '#475569', '#4F46E5'];
+
+    return modelRows
+      .map((r) => {
+        const val = parseFloat(r.reductionPct.replace(',', '.').replace('%', ''));
+        return { name: r.name, reduction: Number.isFinite(val) ? val : null };
+      })
+      .filter((d): d is { name: string; reduction: number } => d.reduction !== null)
+      .map((d, idx) => ({
+        ...d,
+        barColor: barPalette[idx % barPalette.length],
+        textColor: textPalette[idx % textPalette.length],
+      }));
+  }, [modelRows, isDark]);
 
   const gridColor = isDark ? 'rgba(196,181,253,0.12)' : '#E2E8F0';
   const axisColor = isDark ? '#A5B4FC' : '#475569';
-  const tooltipStyle = {
-    backgroundColor: isDark ? '#0B0D20' : '#FFFFFF',
-    borderColor: isDark ? 'rgba(196,181,253,0.28)' : '#CBD5E1',
-    borderRadius: '10px',
-    fontSize: '12px',
-    color: isDark ? '#F1F5F9' : '#0F172A',
-  };
 
   return (
     <div className="space-y-8 animate-stage-settle">
@@ -254,8 +256,9 @@ export function ResultsSection({
             Résultats du modèle
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            Suivi d’entraînement INN, performances ZeroMaskCNN (poids inclus et temps mesurés),
-            étude d’ablation du masque de correction et preuve à grande échelle sur 128 432 images.
+            Suivi d’entraînement de l’auto-encodeur inversible INN (Lossless), résultats sur le jeu
+            de test officiel ({INN_TEST_SUMMARY.imagesTested} coupes · INN + plans d’octets + 30 bits + LZMA)
+            et preuve sur {UINT32_GLOBAL_PROOF.images} images.
           </p>
         </div>
 
@@ -314,7 +317,7 @@ export function ResultsSection({
         </section>
       )}
 
-      {/* Key Experiment Highlights (beyond raw compression/reconstruction) */}
+      {/* Key Experiment Highlights */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="glass-panel rounded-xl p-5 space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
@@ -325,33 +328,33 @@ export function ResultsSection({
             {INN_TEST_LOSS}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            Prédicteur · 3 époques · MSE
+            {INN_TEST_SUMMARY.imagesTested} coupes test · MSE
           </div>
         </div>
 
         <div className="glass-panel rounded-xl p-5 space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-            <span className="text-xs font-medium">ZeroMaskCNN</span>
+            <span className="text-xs font-medium">INN + 30 bits + LZMA</span>
             <Cpu className="w-4 h-4 stroke-[1.5] text-teal-600 dark:text-teal-300 shrink-0" />
           </div>
           <div className="text-xl font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300">
-            {ZEROMASK_META.reductionWithModel}
+            {INN_TEST_SUMMARY.lzmaReduction}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            Modèle inclus ({ZEROMASK_META.modelSize})
+            {INN_TEST_SUMMARY.lzmaWithModelReduction} avec .pth · bat ZIP ({INN_TEST_SUMMARY.zipClassicReduction})
           </div>
         </div>
 
         <div className="glass-panel rounded-xl p-5 space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-            <span className="text-xs font-medium">Masque corrigé</span>
+            <span className="text-xs font-medium">Fidélité bit-à-bit</span>
             <Scale className="w-4 h-4 stroke-[1.5] text-slate-400 dark:text-slate-500 shrink-0" />
           </div>
           <div className="text-xl font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-            −0,50 %
+            {INN_TEST_SUMMARY.identical} / {INN_TEST_SUMMARY.imagesTested}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            vs +6,19 % CNN seule
+            {INN_TEST_SUMMARY.accuracy} identiques · {INN_TEST_SUMMARY.diffBits} bit perdu
           </div>
         </div>
 
@@ -470,8 +473,12 @@ export function ResultsSection({
                     tickFormatter={(v: number) => v.toFixed(4)}
                   />
                   <Tooltip
-                    contentStyle={tooltipStyle}
-                    formatter={(v: unknown) => [Number(v).toFixed(8), 'Loss MSE']}
+                    content={
+                      <ChartTooltip
+                        isDark={isDark}
+                        valueFormatter={(v, name) => [Number(v).toFixed(8), name || 'Loss MSE']}
+                      />
+                    }
                   />
                   <Legend wrapperStyle={{ fontSize: '12px' }} />
                   <Line
@@ -624,19 +631,19 @@ export function ResultsSection({
                   />
                   <Tooltip
                     cursor={{ fill: isDark ? 'rgba(167,139,250,0.08)' : 'rgba(15,23,42,0.04)' }}
-                    contentStyle={tooltipStyle}
-                    formatter={(v: unknown) => [`${Number(v).toFixed(2).replace('.', ',')} %`, 'Réduction']}
+                    content={
+                      <ChartTooltip
+                        isDark={isDark}
+                        valueFormatter={(v) => [
+                          `${Number(v).toFixed(2).replace('.', ',')} %`,
+                          'Réduction',
+                        ]}
+                      />
+                    }
                   />
                   <Bar dataKey="reduction" radius={[8, 8, 0, 0]} maxBarSize={72}>
-                    {parsedReductionData.map((entry, idx) => (
-                      <Cell
-                        key={entry.name}
-                        fill={
-                          isDark
-                            ? ['#8B5CF6', '#2DD4BF', '#6366F1'][idx % 3]
-                            : ['#6D28D9', '#0D9488', '#4F46E5'][idx % 3]
-                        }
-                      />
+                    {parsedReductionData.map((entry) => (
+                      <Cell key={entry.name} fill={entry.barColor} />
                     ))}
                   </Bar>
                 </BarChart>
@@ -646,208 +653,117 @@ export function ResultsSection({
         </div>
       </section>
 
-      {/* INN Training Config & ZeroMaskCNN Architecture + Measured Times */}
+      {/* INN Training Config + 5-Stream LZMA Breakdown */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        <div className="lg:col-span-5 glass-panel rounded-2xl p-6 space-y-4">
-          <div className="space-y-0.5">
-            <p className="text-[11px] font-mono uppercase tracking-wider text-violet-600 dark:text-violet-300">
-              Modèle INN
-            </p>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Configuration d’entraînement
-            </h2>
-          </div>
+        <div className="lg:col-span-5 glass-panel rounded-2xl p-6 space-y-4 flex flex-col justify-between">
+          <div className="space-y-4">
+            <div className="space-y-0.5">
+              <p className="text-[11px] font-mono uppercase tracking-wider text-violet-600 dark:text-violet-300">
+                Auto-encodeur inversible INN
+              </p>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Configuration &amp; modèle
+              </h2>
+            </div>
 
-          <div className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
-            {INN_TRAINING_CONFIG.map((item) => (
-              <div key={item.param} className="py-2.5 flex items-center justify-between gap-4">
-                <span className="text-slate-600 dark:text-slate-400">{item.param}</span>
+            <div className="divide-y divide-slate-100 dark:divide-white/5 text-xs">
+              {INN_TRAINING_CONFIG.map((item) => (
+                <div key={item.param} className="py-2 flex items-center justify-between gap-4">
+                  <span className="text-slate-600 dark:text-slate-400">{item.param}</span>
+                  <span className="font-mono font-medium text-slate-900 dark:text-white tabular-nums">
+                    {item.value}
+                  </span>
+                </div>
+              ))}
+              <div className="py-2 flex items-center justify-between gap-4">
+                <span className="text-slate-600 dark:text-slate-400">Paramètres / Poids .pth</span>
                 <span className="font-mono font-medium text-slate-900 dark:text-white tabular-nums">
-                  {item.value}
+                  {INN_TEST_SUMMARY.params} · {INN_TEST_SUMMARY.checkpointSize}
                 </span>
               </div>
-            ))}
-            <div className="py-2.5 flex items-center justify-between gap-4">
-              <span className="text-slate-600 dark:text-slate-400">Test loss prédicteur</span>
-              <span className="font-mono font-semibold text-violet-700 dark:text-violet-300 tabular-nums">
-                {INN_TEST_LOSS}
-              </span>
+              <div className="py-2 flex items-center justify-between gap-4">
+                <span className="text-slate-600 dark:text-slate-400">Test loss ({INN_TEST_SUMMARY.imagesTested} coupes)</span>
+                <span className="font-mono font-semibold text-violet-700 dark:text-violet-300 tabular-nums">
+                  {INN_TEST_LOSS}
+                </span>
+              </div>
             </div>
           </div>
 
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed pt-1">
-            Vérification sur 19 551 images : 19 551 identiques, 0 différence max. Les poids du
-            modèle INN ne sont pas inclus dans la mesure ZIP de 47,51 %.
+            Sur les {INN_TEST_SUMMARY.imagesTested} coupes du split test ({INN_TEST_SUMMARY.originalSize}) :{' '}
+            {INN_TEST_SUMMARY.identical} identiques ({INN_TEST_SUMMARY.diffBits} bit différent).
+            Le modèle ne pèse que {INN_TEST_SUMMARY.checkpointSize}, soit un impact de seulement 0,01 %
+            ({INN_TEST_SUMMARY.lzmaReduction} vs {INN_TEST_SUMMARY.lzmaWithModelReduction}).
           </p>
         </div>
 
-        <div className="lg:col-span-7 glass-panel rounded-2xl p-6 space-y-5 flex flex-col justify-between">
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div className="space-y-0.5">
-                <p className="text-[11px] font-mono uppercase tracking-wider text-teal-600 dark:text-teal-300">
-                  ZeroMaskCNN · {ZEROMASK_META.params} paramètres
-                </p>
-                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Architecture &amp; coût d’exécution ({ZEROMASK_META.imagesEvaluated} images)
-                </h2>
-              </div>
-              <span className="text-xs font-mono text-teal-700 dark:text-teal-300 tabular-nums">
-                Poids : {ZEROMASK_META.modelSize}
-              </span>
+        <div className="lg:col-span-7 glass-panel rounded-2xl p-6 space-y-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="space-y-0.5">
+              <p className="text-[11px] font-mono uppercase tracking-wider text-teal-600 dark:text-teal-300">
+                Pipeline complet · Plans d’octets + 30 bits + LZMA (.xz)
+              </p>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                Détail des 5 flux INN compressés ({INN_TEST_SUMMARY.imagesTested} images)
+              </h2>
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 divide-y sm:divide-y-0 text-xs">
-              <div className="divide-y divide-slate-100 dark:divide-white/5">
-                {ZEROMASK_ARCH_LAYERS.slice(0, 3).map((l) => (
-                  <div key={l.layer} className="py-2 flex items-center justify-between gap-2">
-                    <span className="font-mono text-slate-500 dark:text-slate-400">{l.layer}</span>
-                    <span className="text-slate-900 dark:text-slate-100 text-right">{l.op}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="divide-y divide-slate-100 dark:divide-white/5">
-                {ZEROMASK_ARCH_LAYERS.slice(3).map((l) => (
-                  <div key={l.layer} className="py-2 flex items-center justify-between gap-2">
-                    <span className="font-mono text-slate-500 dark:text-slate-400">{l.layer}</span>
-                    <span className="text-slate-900 dark:text-slate-100 text-right">{l.op}</span>
-                  </div>
-                ))}
-              </div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-600 dark:text-slate-300 tabular-nums">
+              <Timer className="w-3.5 h-3.5 text-teal-600 dark:text-teal-300" />
+              Enc. {INN_TEST_SUMMARY.lzmaEncodeTime} · Déc. {INN_TEST_SUMMARY.lzmaDecodeTime}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-200 dark:border-white/10">
-            <div className="space-y-0.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">Données seules</div>
-              <div className="text-xs font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                {ZEROMASK_META.compressedDataOnly}
-              </div>
-            </div>
-            <div className="space-y-0.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">Modèle inclus</div>
-              <div className="text-xs font-mono font-semibold text-teal-700 dark:text-teal-300 tabular-nums">
-                {ZEROMASK_META.compressedWithModel}
-              </div>
-            </div>
-            <div className="space-y-0.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
-                <Timer className="w-3 h-3" /> Encodage
-              </div>
-              <div className="text-xs font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                {ZEROMASK_META.encodeTime}
-              </div>
-            </div>
-            <div className="space-y-0.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
-                <Timer className="w-3 h-3" /> Décodage + vérif.
-              </div>
-              <div className="text-xs font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                {ZEROMASK_META.decodeTime}
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Ablation Study: Baseline vs CNN seule vs CNN corrigé */}
-      <section className="glass-panel rounded-2xl p-6 space-y-5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div className="space-y-0.5">
-            <p className="text-[11px] font-mono uppercase tracking-wider text-violet-600 dark:text-violet-300">
-              Étude d’ablation · {ABLATION_META.images} images ({ABLATION_META.batches} batches)
-            </p>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Impact du masque de correction (au-delà de la simple compression)
-            </h2>
-          </div>
-          <span className="text-xs font-mono text-teal-700 dark:text-teal-300">
-            CNN corrigé : meilleur compromis (−0,50 % vs baseline)
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-          <div className="lg:col-span-7 h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={ABLATION_RESULTS}
-                margin={{ top: 10, right: 16, left: 8, bottom: 4 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                <XAxis
-                  dataKey="label"
-                  tick={{ fill: axisColor, fontSize: 12 }}
-                  axisLine={{ stroke: gridColor }}
-                  tickLine={false}
-                />
-                <YAxis
-                  tick={{ fill: axisColor, fontSize: 11 }}
-                  axisLine={false}
-                  tickLine={false}
-                  width={60}
-                  domain={[205_000_000, 228_000_000]}
-                  tickFormatter={(v: number) => `${(v / 1_000_000).toFixed(0)} Mo`}
-                />
-                <Tooltip
-                  cursor={{ fill: isDark ? 'rgba(167,139,250,0.08)' : 'rgba(15,23,42,0.04)' }}
-                  contentStyle={tooltipStyle}
-                  formatter={(v: unknown) => [
-                    `${Number(v).toLocaleString('fr-FR')} octets`,
-                    'Taille totale',
-                  ]}
-                />
-                <Bar dataKey="bytes" radius={[8, 8, 0, 0]} maxBarSize={76}>
-                  <Cell fill={isDark ? '#64748B' : '#94A3B8'} />
-                  <Cell fill={isDark ? '#F43F5E' : '#E11D48'} />
-                  <Cell fill={isDark ? '#2DD4BF' : '#0D9488'} />
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-
-          <div className="lg:col-span-5 space-y-3">
-            {ABLATION_RESULTS.map((item) => {
-              const isBest = item.id === 'cnn-corrected';
-              const isWorse = item.id === 'cnn-only';
-              return (
-                <div
-                  key={item.id}
-                  className={`rounded-xl p-3.5 border ${
-                    isBest
-                      ? 'border-teal-500/40 bg-teal-500/10'
-                      : isWorse
-                        ? 'border-rose-500/30 bg-rose-500/5'
-                        : 'border-slate-200 dark:border-white/10 bg-slate-50/60 dark:bg-white/[0.03]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-slate-900 dark:text-white">
-                      {item.label}
-                    </span>
-                    <span
-                      className={`text-xs font-mono font-semibold tabular-nums ${
-                        isBest
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400">
+                  <th className="py-2 pr-3 font-medium">Flux généré par l’INN</th>
+                  <th className="py-2 px-2 font-medium text-right">Avant LZMA</th>
+                  <th className="py-2 px-2 font-medium text-right">LZMA (.xz)</th>
+                  <th className="py-2 px-2 font-medium text-right">Réduction</th>
+                  <th className="py-2 pl-2 font-medium text-right">Temps</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-white/5 font-mono tabular-nums">
+                {INN_LZMA_STREAMS.map((st) => (
+                  <tr key={st.id}>
+                    <td className="py-2 pr-3 font-sans font-medium text-slate-900 dark:text-white">
+                      {st.label}{' '}
+                      <span className="text-[11px] font-mono text-slate-400">({st.stream})</span>
+                    </td>
+                    <td className="py-2 px-2 text-right text-slate-600 dark:text-slate-300">
+                      {st.rawMb.toFixed(2).replace('.', ',')} Mo
+                    </td>
+                    <td className="py-2 px-2 text-right text-violet-700 dark:text-violet-300 font-semibold">
+                      {st.lzmaMb.toFixed(2).replace('.', ',')} Mo
+                    </td>
+                    <td
+                      className={`py-2 px-2 text-right font-semibold ${
+                        st.reductionPct >= 80
                           ? 'text-teal-700 dark:text-teal-300'
-                          : isWorse
-                            ? 'text-rose-600 dark:text-rose-300'
-                            : 'text-slate-500 dark:text-slate-400'
+                          : 'text-slate-900 dark:text-white'
                       }`}
                     >
-                      {item.deltaLabel}
-                    </span>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-2 mt-1">
-                    <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                      {item.note}
-                    </span>
-                    <span className="text-xs font-mono text-slate-800 dark:text-slate-200 tabular-nums shrink-0">
-                      {item.bytes.toLocaleString('fr-FR')} o
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
+                      {st.reductionPct.toFixed(2).replace('.', ',')} %
+                    </td>
+                    <td className="py-2 pl-2 text-right text-slate-500 dark:text-slate-400">
+                      {st.timeSec.toFixed(2).replace('.', ',')} s
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
+
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            La séparation de <span className="font-mono">A_encoded</span> en 4 plans d’octets permet à LZMA
+            d’atteindre <span className="font-semibold text-teal-700 dark:text-teal-300">90,16 %</span> de
+            réduction sur le plan de poids fort (<span className="font-mono">A_byte_4.dat</span> : 51,18 Mo →
+            5,04 Mo), portant le total à <span className="font-semibold">{INN_TEST_SUMMARY.lzmaSize}</span>{' '}
+            ({INN_TEST_SUMMARY.lzmaReduction}) contre {INN_TEST_SUMMARY.zipClassicSize} (
+            {INN_TEST_SUMMARY.zipClassicReduction}) pour ZIP classique.
+          </p>
         </div>
       </section>
 
