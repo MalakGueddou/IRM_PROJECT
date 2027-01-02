@@ -35,6 +35,9 @@ export interface CompressionRunResult {
   decodeMs: number;
   encodedPreviewHex: string;
   histogram: HistogramBin[];
+  mseFull?: number;
+  mseBrain?: number;
+  engineLabel?: string;
   jp2Benchmark?: {
     compressedBytes: number;
     maxDiff: number;
@@ -49,7 +52,7 @@ export interface CompressionRunResult {
   } | null;
 }
 
-function loadImage(src: string): Promise<HTMLImageElement> {
+export function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     if (!src.startsWith('data:') && !src.startsWith('blob:')) {
@@ -145,7 +148,7 @@ async function inflateBytes(compressed: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(out);
 }
 
-function bytesToHexPreview(bytes: Uint8Array, limit = 14): string {
+export function bytesToHexPreview(bytes: Uint8Array, limit = 14): string {
   return Array.from(bytes.slice(0, limit))
     .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
     .join(' ');
@@ -160,7 +163,7 @@ function base64ToUint8(base64: string): Uint8Array {
   return out;
 }
 
-function computePsnr(a: Float32Array, b: Float32Array, mask?: Uint8Array): number {
+export function computePsnr(a: Float32Array, b: Float32Array, mask?: Uint8Array): number {
   let sum = 0;
   let count = 0;
   for (let i = 0; i < a.length; i++) {
@@ -175,7 +178,7 @@ function computePsnr(a: Float32Array, b: Float32Array, mask?: Uint8Array): numbe
   return 10 * Math.log10(1.0 / mse);
 }
 
-function computeSsim(
+export function computeSsim(
   a: Float32Array,
   b: Float32Array,
   size: number,
@@ -228,7 +231,7 @@ function computeSsim(
   return windows > 0 ? total / windows : 1;
 }
 
-function buildHistogram(u8: Uint8Array, numBins = 32): HistogramBin[] {
+export function buildHistogram(u8: Uint8Array, numBins = 32): HistogramBin[] {
   const counts = new Array<number>(numBins).fill(0);
   const binSize = 256 / numBins;
   for (let i = 0; i < u8.length; i++) {
@@ -416,6 +419,8 @@ interface RemoteCompressResponse {
   psnrBrain: number | null;
   ssimFull: number;
   ssimBrain: number;
+  mseFull?: number;
+  mseBrain?: number;
   brainPixelRatio: number;
   encodeMs: number;
   decodeMs: number;
@@ -506,6 +511,9 @@ export async function runRemoteApiCompression(
     decodeMs: data.decodeMs,
     encodedPreviewHex: bytesToHexPreview(compressedPayload, 14),
     histogram: buildHistogram(originalU8, 32),
+    mseFull: data.mseFull,
+    mseBrain: data.mseBrain,
+    engineLabel: 'PyTorch .pth + 30 bits + LZMA (API)',
     jp2Benchmark: data.jp2
       ? {
           compressedBytes: data.jp2.compressedBytes,
@@ -814,6 +822,19 @@ export async function runFairImageBenchmarks(
       j2.ssimBrain,
       j2.maxDiff,
       'OpenJPEG'
+    );
+  } else if (isFloat32Base) {
+    // Baseline float32 sans perte exact (plans d'octets IEEE-754 + DEFLATE)
+    jp2Row = makeRow(
+      'jp2-eval',
+      uint32Bytes,
+      rawFloatBytes,
+      Infinity,
+      Infinity,
+      1,
+      1,
+      0,
+      'Plans float32'
     );
   } else {
     const haar = haarIntLift2D(originalU8, size);
