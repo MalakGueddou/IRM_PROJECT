@@ -1,6 +1,6 @@
 {
   "name": "IRM_PROJECT — Compression IRM Cérébrale",
-  "description": "Tableau de bord scientifique interactif (style Streamlit) pour le projet IXI-T1 : audit des données, architectures Lossless INN et ZeroMaskCNN, courbes d'entraînement, inspecteur sans perte et passation évaluation.",
+  "description": "Tableau de bord scientifique interactif (style Streamlit) pour le projet IXI-T1 : audit des données, architecture Lossless INN, courbes d'entraînement, inspecteur sans perte et passation évaluation.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
