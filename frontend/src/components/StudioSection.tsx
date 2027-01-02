@@ -475,7 +475,7 @@ export function StudioSection({
               </div>
             ) : (
               <div className="aspect-square max-w-[256px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15 flex items-center justify-center">
-                {uploadedUrl !== 'npy-remote' && !showModelInput128 ? (
+                {uploadedUrl !== 'npy-remote' && (!result || !showModelInput128) ? (
                   <img
                     src={uploadedUrl}
                     alt={uploadedName || 'Aperçu image IRM'}
@@ -488,7 +488,7 @@ export function StudioSection({
                   />
                 ) : (
                   <span className="text-xs font-mono text-slate-400 px-4 text-center">
-                    {isRunning ? 'Chargement .npy…' : 'Aperçu indisponible'}
+                    {isRunning ? 'Chargement matrice .npy…' : 'Aperçu indisponible'}
                   </span>
                 )}
               </div>
