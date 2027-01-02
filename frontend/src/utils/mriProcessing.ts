@@ -513,7 +513,7 @@ export async function runRemoteApiCompression(
     histogram: buildHistogram(originalU8, 32),
     mseFull: data.mseFull,
     mseBrain: data.mseBrain,
-    engineLabel: 'PyTorch .pth + 30 bits + LZMA (API)',
+    engineLabel: 'PyTorch .pth + 8 plans + LZMA (API)',
     jp2Benchmark: data.jp2
       ? {
           compressedBytes: data.jp2.compressedBytes,
