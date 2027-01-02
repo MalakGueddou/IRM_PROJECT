@@ -95,6 +95,7 @@ export function EvaluationSection({
     if (!liveBenchmarks || !proposedEntry) return;
     const fmtPsnr = (v: number) => (!Number.isFinite(v) ? '∞' : v.toFixed(2));
     const fmtDiff = (v: number) => (v === 0 ? '0' : Number.isInteger(v) ? String(v) : v.toFixed(5));
+    const isFloat32Api = proposedEntry.rawBytes >= 65536;
     setRows((prev) =>
       prev.map((row) => {
         const entry =
@@ -106,8 +107,37 @@ export function EvaluationSection({
                 ? liveBenchmarks['jp2-eval']
                 : null;
         if (!entry) return row;
+
+        const method =
+          row.id === 'inn-eval'
+            ? isFloat32Api
+              ? 'INN + 30 bits + LZMA'
+              : 'INN (Mode navigateur)'
+            : row.id === 'zip-eval'
+              ? isFloat32Api
+                ? 'ZIP classique (zlib-9)'
+                : 'ZIP (DEFLATE navigateur)'
+              : isFloat32Api
+                ? 'JPEG2000 Lossless'
+                : 'Ondelettes Haar (navigateur)';
+
+        const category =
+          row.id === 'inn-eval'
+            ? isFloat32Api
+              ? 'Modèle PyTorch .pth (coupe Studio)'
+              : 'Démo locale sans .pth (base uint8)'
+            : row.id === 'zip-eval'
+              ? isFloat32Api
+                ? 'Sans perte générique (float32)'
+                : 'Baseline sur base uint8 (16 384 o)'
+              : isFloat32Api
+                ? 'Standard médical float32'
+                : 'Transformée 2D sans perte (uint8)';
+
         return {
           ...row,
+          method,
+          category,
           reductionPct: entry.reductionPct.toFixed(1),
           ratio: entry.ratio.toFixed(2),
           psnrFull: fmtPsnr(entry.psnrFull),
@@ -518,6 +548,12 @@ export function EvaluationSection({
             )}
           </div>
         </div>
+
+        {latestFileName && proposedEntry && proposedEntry.rawBytes < 65536 && (
+          <p className="text-[11px] text-amber-800 dark:text-amber-200 bg-amber-50/90 dark:bg-amber-950/35 border border-amber-400/35 rounded-lg px-3 py-2">
+            Ces chiffres proviennent du moteur local du navigateur sur une image PNG (uint8, 16 384 o) — sans le modèle PyTorch (.pth) ni LZMA. Cliquez sur « Réinitialiser (6 248 test) » ci-dessus pour réafficher les résultats officiels INN + 30 bits + LZMA (49,95 % vs ZIP 48,41 %).
+          </p>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left border-collapse min-w-[820px]">
