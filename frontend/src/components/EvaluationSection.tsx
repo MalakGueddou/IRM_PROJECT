@@ -170,7 +170,7 @@ export function EvaluationSection({
 
   const bppByRowId = useMemo(() => {
     if (!liveBenchmarks || !proposedEntry) return null;
-    const pixels = proposedEntry.rawBytes / 4; // float32 = 4 octets/px
+    const pixels = proposedEntry.rawBytes >= 65536 ? proposedEntry.rawBytes / 4 : proposedEntry.rawBytes;
     const calc = (bytes: number) => (pixels > 0 ? (bytes * 8) / pixels : 0);
     return {
       'inn-eval': calc(proposedEntry.compressedBytes),
@@ -212,7 +212,8 @@ export function EvaluationSection({
   const modelProofs = useMemo(() => {
     if (!liveBenchmarks || !proposedEntry) return null;
     const rawBytes = Math.max(1, proposedEntry.rawBytes);
-    const pixels = Math.max(1, rawBytes / 4);
+    const isFloat32Base = rawBytes >= 65536;
+    const pixels = Math.max(1, isFloat32Base ? rawBytes / 4 : rawBytes);
     const zip = liveBenchmarks['zip-eval'];
     const jp2 = liveBenchmarks['jp2-eval'];
 
@@ -301,7 +302,7 @@ export function EvaluationSection({
             : `Face à ZIP : ${fmtPct(pctVsZip)}`,
         subtitle:
           savedVsZip >= 0
-            ? `${fmtBytes(savedVsZip)} gagnés face à ZIP (même base float32 : ${fmtBytes(rawBytes)} → ${fmtBytes(proposedEntry.compressedBytes)}).`
+            ? `${fmtBytes(savedVsZip)} gagnés face à ZIP (même base ${rawBytes >= 65536 ? 'float32' : 'uint8'} : ${fmtBytes(rawBytes)} → ${fmtBytes(proposedEntry.compressedBytes)}).`
             : `Votre modèle : ${fmtBytes(proposedEntry.compressedBytes)} · ZIP : ${fmtBytes(zip.compressedBytes)} (réseau léger : 58,28 Ko).`,
         badge: fmtBpp(proposedEntry.compressedBytes),
         tone: savedVsZip >= 0 ? ('good' as const) : ('neutral' as const),
@@ -388,7 +389,7 @@ export function EvaluationSection({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-white/20 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08] cursor-pointer whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Vider
+            Réinitialiser (6 248 test)
           </button>
           <button
             type="button"
@@ -510,7 +511,8 @@ export function EvaluationSection({
             )}
             {latestFileName && proposedEntry && (
               <span className="text-[11px] font-mono text-teal-600 dark:text-teal-300">
-                Synchronisé : {latestFileName} · base float32 (
+                Synchronisé : {latestFileName} · base{' '}
+                {proposedEntry.rawBytes >= 65536 ? 'float32' : 'uint8'} (
                 {proposedEntry.rawBytes.toLocaleString('fr-FR')} o)
               </span>
             )}
