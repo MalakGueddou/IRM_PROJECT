@@ -25,6 +25,7 @@ import {
 } from 'recharts';
 import { BRAIN_ASSETS, INN_TEST_LOSS, INN_TEST_SUMMARY } from '../data/projectData';
 import { ChartTooltip } from './ChartTooltip';
+import { runRealInnOnnxCompression } from '../utils/innOnnxPipeline';
 import {
   CompressionRunResult,
   computeMse,
@@ -32,7 +33,6 @@ import {
   downloadReconstructedPng,
   renderArrayToCanvas,
   renderDiffHeatmapToCanvas,
-  runMriCompressionPipeline,
   runRemoteApiCompression,
   SessionHistoryItem,
 } from '../utils/mriProcessing';
@@ -90,14 +90,10 @@ export function StudioSection({
     setErrorMsg(null);
     setNoticeMsg(null);
 
-    const runWithFallback = async (): Promise<CompressionRunResult> => {
+    const runRealModel = async (): Promise<CompressionRunResult> => {
+      const previewSrc = uploadedUrl === 'npy-remote' ? null : uploadedUrl;
       if (!CONFIGURED_API_URL) {
-        if (active) {
-          setNoticeMsg(
-            'Mode navigateur local (sans serveur Python api.py) : compression sans perte sur image PNG uint8. Les performances réelles du modèle PyTorch (.pth) + LZMA sont affichées dans Résultats et Évaluation.'
-          );
-        }
-        return runMriCompressionPipeline(uploadedUrl, 'inn-xor', 90, 0.05);
+        return runRealInnOnnxCompression(uploadedFile, previewSrc, 0.05);
       }
       try {
         return await runRemoteApiCompression(uploadedFile, CONFIGURED_API_URL, 0.05);
@@ -105,31 +101,21 @@ export function StudioSection({
         const msg = err instanceof Error ? err.message : '';
         const isNetworkErr =
           err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(msg);
-        if (isNetworkErr && uploadedUrl !== 'npy-remote') {
-          if (active) {
-            setNoticeMsg(
-              'Serveur Python (VITE_API_URL) hors ligne — traitement effectué en mode local sans perte du navigateur (uint8). Les résultats du modèle .pth + LZMA restent dans Résultats et Évaluation.'
-            );
-          }
-          return runMriCompressionPipeline(uploadedUrl, 'inn-xor', 90, 0.05);
-        }
         if (isNetworkErr) {
-          throw new Error(
-            'Serveur Python (api.py) injoignable sur VITE_API_URL : démarrez api.py (ou supprimez VITE_API_URL dans Vercel).'
-          );
+          return runRealInnOnnxCompression(uploadedFile, previewSrc, 0.05);
         }
         throw err;
       }
     };
 
-    runWithFallback()
+    runRealModel()
       .then((res) => {
         if (!active) return;
         const resolvedName = uploadedName || 'image_irm.png';
         setResult(res);
         setShowBrainContour(false);
         onResultComputedRef.current(res, resolvedName);
-        const mse = computeMse(res.originalNorm, res.reconstructedNorm);
+        const mse = res.mseFull ?? computeMse(res.originalNorm, res.reconstructedNorm);
         const now = new Date();
         const timeStr = now.toLocaleTimeString('fr-FR', {
           hour: '2-digit',
@@ -192,12 +178,8 @@ export function StudioSection({
 
   const acceptFile = (file: File) => {
     const isNpy = file.name.toLowerCase().endsWith('.npy');
-    if (isNpy && !CONFIGURED_API_URL) {
-      setErrorMsg('Les fichiers .npy nécessitent l’API Python (VITE_API_URL). Importez une image PNG, JPG ou WebP.');
-      return;
-    }
     if (!isNpy && !file.type.startsWith('image/')) {
-      setErrorMsg('Veuillez importer une image PNG, JPG ou WebP.');
+      setErrorMsg('Veuillez importer une image PNG, JPG, WebP ou une matrice NumPy (.npy).');
       return;
     }
     const url = isNpy ? 'npy-remote' : URL.createObjectURL(file);
@@ -304,7 +286,7 @@ export function StudioSection({
       }))
     : [];
 
-  const mse = result ? computeMse(result.originalNorm, result.reconstructedNorm) : null;
+  const mse = result ? (result.mseFull ?? computeMse(result.originalNorm, result.reconstructedNorm)) : null;
   const bpp = result ? (result.compressedBytes * 8) / (result.size * result.size) : null;
   const savedBytes = result ? result.rawBytes - result.compressedBytes : null;
 
@@ -480,17 +462,13 @@ export function StudioSection({
                     ou cliquez pour parcourir
                   </div>
                   <div className="text-[11px] font-mono text-slate-400 dark:text-slate-500 pt-1">
-                    {CONFIGURED_API_URL ? 'PNG · JPG · WebP · NPY' : 'PNG · JPG · WebP'}
+                    PNG · JPG · WebP · NPY
                   </div>
                 </div>
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept={
-                    CONFIGURED_API_URL
-                      ? 'image/png,image/jpeg,image/webp,.npy'
-                      : 'image/png,image/jpeg,image/webp'
-                  }
+                  accept="image/png,image/jpeg,image/webp,.npy"
                   onChange={handleFileChange}
                   className="sr-only"
                 />
@@ -657,7 +635,8 @@ export function StudioSection({
                 Comparaison détaillée : compression &amp; qualité de reconstruction
               </h2>
               <span className="text-xs font-mono text-teal-700 dark:text-teal-300">
-                {result.isLossless ? 'Reconstruction exacte' : `Perte max : ${result.maxDiff}`}
+                {result.engineLabel ? `${result.engineLabel} · ` : ''}
+                {result.isLossless ? 'Reconstruction exacte (0 bit perdu)' : `Perte max : ${result.maxDiff}`}
               </span>
             </div>
 
@@ -680,7 +659,7 @@ export function StudioSection({
                       {mse !== null ? mse.toFixed(6) : '—'}
                     </td>
                     <td className="py-3 px-3 font-mono tabular-nums text-teal-700 dark:text-teal-300">
-                      {result.isLossless ? '0.000000' : mse?.toFixed(6)}
+                      {result.isLossless ? '0.000000' : (result.mseBrain ?? mse)?.toFixed(6)}
                     </td>
                     <td className="py-3 pl-3 text-slate-600 dark:text-slate-400">
                       0 indique aucune perte quadratique entre l’original et la reconstruction.
