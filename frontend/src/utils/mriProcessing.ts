@@ -756,25 +756,27 @@ function haarIntLift2D(u8: Uint8Array, size: number): Int16Array {
 export async function runFairImageBenchmarks(
   innResult: CompressionRunResult
 ): Promise<Record<LiveBenchmarkRow['id'], LiveBenchmarkRow>> {
-  const { size, originalU8, originalNorm, brainMask } = innResult;
-  const rawFloatBytes = size * size * 4;
+  const { size, originalU8, originalNorm } = innResult;
+  const isFloat32Base = innResult.rawBytes >= size * size * 4;
+  const fairRawBytes = innResult.rawBytes;
   const rawFloatView = new Uint8Array(
     originalNorm.buffer,
     originalNorm.byteOffset,
     originalNorm.byteLength
   );
 
-  // 1. Real ZIP (deflate) on exact float32 tensor bytes (prefer server float32 ZIP for .npy)
+  // 1. Real ZIP (deflate) on exact same base (float32 from API when active, else uint8 originalU8 in browser)
   const zipBytes = innResult.zipFairBenchmark
     ? innResult.zipFairBenchmark.compressedBytes
-    : (await deflateBytes(rawFloatView)).byteLength;
+    : (await deflateBytes(isFloat32Base ? rawFloatView : originalU8)).byteLength;
 
   // 2. Real lossless UINT32 global (IEEE-754 32-bit byte-plane shuffled + deflate)
   const shuffled32 = byteShuffle32(rawFloatView);
   const uint32Compressed = await deflateBytes(shuffled32);
   const uint32Bytes = uint32Compressed.byteLength;
+  const rawFloatBytes = size * size * 4;
 
-  // 4. Real JPEG2000 (Pillow OpenJPEG lossless from API when available, else lossless 2D Haar wavelet + deflate)
+  // 4. Real JPEG2000 (Pillow OpenJPEG lossless from API when available, else lossless 2D Haar wavelet + deflate on same base)
   let jp2Row: LiveBenchmarkRow;
   const makeRow = (
     id: LiveBenchmarkRow['id'],
@@ -820,7 +822,7 @@ export async function runFairImageBenchmarks(
     jp2Row = makeRow(
       'jp2-eval',
       haarComp.byteLength,
-      rawFloatBytes,
+      fairRawBytes,
       Infinity,
       Infinity,
       1,
@@ -855,7 +857,7 @@ export async function runFairImageBenchmarks(
       1,
       0
     ),
-    'zip-eval': makeRow('zip-eval', zipBytes, rawFloatBytes, Infinity, Infinity, 1, 1, 0),
+    'zip-eval': makeRow('zip-eval', zipBytes, fairRawBytes, Infinity, Infinity, 1, 1, 0),
     'jp2-eval': jp2Row,
   };
 }
