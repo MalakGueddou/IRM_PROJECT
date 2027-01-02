@@ -467,9 +467,19 @@ export async function runRealInnOnnxCompression(
 ): Promise<CompressionRunResult> {
   const size = 128;
   const isNpy = file.name.toLowerCase().endsWith('.npy');
-  const { origNorm, origU8 } = isNpy
-    ? await parseNpySlice(file, size)
-    : await loadImageSlice(previewUrl || URL.createObjectURL(file), size);
+  let tempUrl: string | null = null;
+  let origNorm: Float32Array;
+  let origU8: Uint8Array;
+  if (isNpy) {
+    ({ origNorm, origU8 } = await parseNpySlice(file, size));
+  } else {
+    const src = previewUrl || (tempUrl = URL.createObjectURL(file));
+    try {
+      ({ origNorm, origU8 } = await loadImageSlice(src, size));
+    } finally {
+      if (tempUrl) URL.revokeObjectURL(tempUrl);
+    }
+  }
 
   const session = await getInnOnnxSession();
 
@@ -527,11 +537,11 @@ export async function runRealInnOnnxCompression(
     planes[3][i] = aRawBytes[i * 4 + 3];
   }
 
-  const lzmaA1 = compressLzma(planes[0], 1);
-  const lzmaA2 = compressLzma(planes[1], 1);
-  const lzmaA3 = compressLzma(planes[2], 1);
-  const lzmaA4 = compressLzma(planes[3], 1);
-  const lzmaRes = compressLzma(residualRaw, 1);
+  const lzmaA1 = compressLzma(planes[0], 6);
+  const lzmaA2 = compressLzma(planes[1], 6);
+  const lzmaA3 = compressLzma(planes[2], 6);
+  const lzmaA4 = compressLzma(planes[3], 6);
+  const lzmaRes = compressLzma(residualRaw, 6);
 
   const rawBytes = origNorm.byteLength; // 65 536 o (float32)
   const manifest = {
