@@ -52,71 +52,54 @@ export const INN_TRAINING_CONFIG = [
   { param: 'Répartition', value: '70 % / 15 % / 15 %' },
 ];
 
-export const INN_TEST_LOSS = '0,00168062';
+export const INN_TEST_LOSS = '0,00163770';
 
-export const ZEROMASK_ARCH_LAYERS = [
-  { layer: 'Entrée', op: '8 canaux (PixelUnshuffle ×2)' },
-  { layer: 'Conv2D 1', op: '8 → 32 canaux' },
-  { layer: 'Activation', op: 'ReLU' },
-  { layer: 'Conv2D 2', op: '32 → 32 canaux' },
-  { layer: 'Activation', op: 'ReLU' },
-  { layer: 'Conv2D 3', op: '32 → 8 canaux (masque prédit)' },
-];
-
-export const ZEROMASK_META = {
-  params: '11 848',
-  modelSize: '0,048 MB',
-  imagesEvaluated: '6 248',
-  identical: '6 248 / 6 248',
-  originalSize: '390,50 MB',
-  compressedDataOnly: '203,156 MB',
-  compressedWithModel: '203,204 MB',
-  reductionWithModel: '47,96 %',
-  encodeTime: '74,44 s',
-  decodeTime: '81,97 s',
-  maxError: '0',
-  meanError: '0',
+export const INN_TEST_SUMMARY = {
+  imagesTested: '6 248',
+  identical: '6 248',
+  accuracy: '100,00 %',
+  maxDiff: '0.0',
+  diffBits: '0',
+  params: '13 896',
+  checkpointSize: '59 677 o (58,28 Ko)',
+  originalSize: '409,47 Mo',
+  originalBytes: '409 468 928 o',
+  lzmaSize: '204,92 Mo',
+  lzmaBytes: '204 923 880 o',
+  lzmaReduction: '49,95 %',
+  lzmaRatio: '1,998:1',
+  lzmaWithModelSize: '204,98 Mo',
+  lzmaWithModelBytes: '204 983 557 o',
+  lzmaWithModelReduction: '49,94 %',
+  lzmaWithModelRatio: '1,998:1',
+  lzmaEncodeTime: '192,52 s',
+  lzmaDecodeTime: '21,28 s',
+  zipClassicSize: '211,23 Mo',
+  zipClassicReduction: '48,41 %',
+  zipClassicRatio: '1,939:1',
+  zipClassicEncodeTime: '15,45 s',
+  zipClassicDecodeTime: '1,96 s',
+  innZipSize: '226,72 Mo',
+  innZipReduction: '44,63 %',
+  innZipRatio: '1,806:1',
 };
 
-export interface AblationMethodItem {
+export interface InnStreamStat {
   id: string;
+  stream: string;
   label: string;
-  bytes: number;
-  deltaPct: number;
-  deltaLabel: string;
-  note: string;
+  rawMb: number;
+  lzmaMb: number;
+  reductionPct: number;
+  timeSec: number;
 }
 
-export const ABLATION_META = {
-  images: '6 177',
-  batches: '49',
-};
-
-export const ABLATION_RESULTS: AblationMethodItem[] = [
-  {
-    id: 'baseline',
-    label: 'Baseline',
-    bytes: 211_338_028,
-    deltaPct: 0,
-    deltaLabel: 'Référence',
-    note: 'Compression directe sans prédiction CNN',
-  },
-  {
-    id: 'cnn-only',
-    label: 'CNN seule',
-    bytes: 224_412_230,
-    deltaPct: 6.19,
-    deltaLabel: '+6,19 %',
-    note: 'Plus volumineux sans masque de correction',
-  },
-  {
-    id: 'cnn-corrected',
-    label: 'CNN corrigé',
-    bytes: 210_280_961,
-    deltaPct: -0.5,
-    deltaLabel: '−0,50 %',
-    note: 'Meilleur résultat grâce au masque de correction',
-  },
+export const INN_LZMA_STREAMS: InnStreamStat[] = [
+  { id: 'a1', stream: 'A_byte_1.dat', label: 'A (octet 1)', rawMb: 51.18, lzmaMb: 29.97, reductionPct: 41.45, timeSec: 22.34 },
+  { id: 'a2', stream: 'A_byte_2.dat', label: 'A (octet 2)', rawMb: 51.18, lzmaMb: 30.04, reductionPct: 41.31, timeSec: 21.63 },
+  { id: 'a3', stream: 'A_byte_3.dat', label: 'A (octet 3)', rawMb: 51.18, lzmaMb: 29.17, reductionPct: 43.02, timeSec: 16.14 },
+  { id: 'a4', stream: 'A_byte_4.dat', label: 'A (octet 4 · MSB)', rawMb: 51.18, lzmaMb: 5.04, reductionPct: 90.16, timeSec: 36.06 },
+  { id: 'res', stream: 'residual_30bits.dat', label: 'Résidu (30 bits)', rawMb: 191.94, lzmaMb: 110.71, reductionPct: 42.32, timeSec: 90.16 },
 ];
 
 export const UINT32_GLOBAL_PROOF = {
@@ -147,25 +130,47 @@ export interface ModelResultRow {
 
 export const DEFAULT_MODEL_RESULTS: ModelResultRow[] = [
   {
-    id: 'inn',
-    name: 'INN (Lossless · ZIP)',
-    imagesTested: '19 551',
-    originalSize: '1 281 294 336 o',
-    compressedSize: '672 596 395 o',
-    reductionPct: '47,51 %',
-    ratio: '1,905:1',
-    maxDiff: '0',
+    id: 'inn-lzma',
+    name: 'INN + 30 bits + LZMA (données)',
+    imagesTested: '6 248',
+    originalSize: '409 468 928 o',
+    compressedSize: '204 923 880 o',
+    reductionPct: '49,95 %',
+    ratio: '1,998:1',
+    maxDiff: '0.0',
     modelIncluded: 'Non',
   },
   {
-    id: 'zeromask',
-    name: 'ZeroMaskCNN',
+    id: 'inn-lzma-model',
+    name: 'INN + 30 bits + LZMA (+ modèle)',
     imagesTested: '6 248',
-    originalSize: '390,50 MB',
-    compressedSize: '203,204 MB',
-    reductionPct: '47,96 %',
-    ratio: '1,922:1',
+    originalSize: '409 468 928 o',
+    compressedSize: '204 983 557 o',
+    reductionPct: '49,94 %',
+    ratio: '1,998:1',
+    maxDiff: '0.0',
+    modelIncluded: 'Oui',
+  },
+  {
+    id: 'zip-classic',
+    name: 'ZIP classique (zlib-9)',
+    imagesTested: '6 248',
+    originalSize: '409 468 928 o',
+    compressedSize: '211 226 597 o',
+    reductionPct: '48,41 %',
+    ratio: '1,939:1',
     maxDiff: '0',
+    modelIncluded: 'N/A',
+  },
+  {
+    id: 'inn-zip',
+    name: 'INN + ZIP (zlib-9)',
+    imagesTested: '6 248',
+    originalSize: '409 468 928 o',
+    compressedSize: '226 721 632 o',
+    reductionPct: '44,63 %',
+    ratio: '1,806:1',
+    maxDiff: '0.0',
     modelIncluded: 'Oui',
   },
   {
@@ -197,32 +202,32 @@ export interface EvalRow {
 export const DEFAULT_EVAL_ROWS: EvalRow[] = [
   {
     id: 'inn-eval',
-    method: 'INN + ZeroMask (Lossless)',
-    category: 'Modèle proposé',
-    reductionPct: '',
-    ratio: '',
-    psnrFull: '',
-    psnrBrain: '',
-    ssimFull: '',
-    ssimBrain: '',
-    maxDiff: '',
+    method: 'INN + 30 bits + LZMA',
+    category: 'Auto-encodeur inversible (6 248 test)',
+    reductionPct: '49.95',
+    ratio: '2.00',
+    psnrFull: '∞',
+    psnrBrain: '∞',
+    ssimFull: '1.0000',
+    ssimBrain: '1.0000',
+    maxDiff: '0',
   },
   {
     id: 'zip-eval',
-    method: 'ZIP',
-    category: 'Sans perte classique',
-    reductionPct: '',
-    ratio: '',
-    psnrFull: '',
-    psnrBrain: '',
-    ssimFull: '',
-    ssimBrain: '',
-    maxDiff: '',
+    method: 'ZIP classique (zlib-9)',
+    category: 'Sans perte générique (6 248 test)',
+    reductionPct: '48.41',
+    ratio: '1.94',
+    psnrFull: '∞',
+    psnrBrain: '∞',
+    ssimFull: '1.0000',
+    ssimBrain: '1.0000',
+    maxDiff: '0',
   },
   {
     id: 'jp2-eval',
     method: 'JPEG2000 Lossless',
-    category: 'Sans perte float32',
+    category: 'Standard médical float32 (Studio)',
     reductionPct: '',
     ratio: '',
     psnrFull: '',
@@ -236,11 +241,11 @@ export const DEFAULT_EVAL_ROWS: EvalRow[] = [
 export type ParsedEvalPatch = Partial<Omit<EvalRow, 'id'>> & { id: EvalRow['id'] };
 
 export const EVAL_CHECKLIST = [
-  { id: 'ec1', label: 'Utiliser le même jeu de test (slices_splits.csv) pour chaque méthode.' },
-  { id: 'ec2', label: 'Vérifier l’identité bit-à-bit (différence max = 0) pour les méthodes sans perte.' },
+  { id: 'ec1', label: 'Utiliser le même jeu de test (slices_splits.csv · 6 248 coupes) pour chaque méthode.' },
+  { id: 'ec2', label: 'Vérifier l’identité bit-à-bit (0 bit différent, max diff = 0.0) après décompression LZMA + INN.' },
   { id: 'ec3', label: 'Calculer PSNR et SSIM sur l’image entière ET sur le masque cerveau (img > 0.05).' },
-  { id: 'ec4', label: 'Préciser si les poids du modèle (.pth) sont inclus dans la taille finale.' },
-  { id: 'ec5', label: 'Comparer le modèle avec ZIP et JPEG2000 Lossless dans des conditions identiques.' },
+  { id: 'ec4', label: 'Préciser l’inclusion des poids .pth (59 677 o : 49,95 % sans modèle vs 49,94 % modèle inclus).' },
+  { id: 'ec5', label: 'Comparer INN + 30 bits + LZMA avec ZIP classique (48,41 %) et INN + ZIP (44,63 %).' },
 ];
 
 
