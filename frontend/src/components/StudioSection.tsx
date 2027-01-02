@@ -92,6 +92,11 @@ export function StudioSection({
 
     const runWithFallback = async (): Promise<CompressionRunResult> => {
       if (!CONFIGURED_API_URL) {
+        if (active) {
+          setNoticeMsg(
+            'Mode navigateur local (sans serveur Python api.py) : compression sans perte sur image PNG uint8. Les performances réelles du modèle PyTorch (.pth) + LZMA sont affichées dans Résultats et Évaluation.'
+          );
+        }
         return runMriCompressionPipeline(uploadedUrl, 'inn-xor', 90, 0.05);
       }
       try {
@@ -103,7 +108,7 @@ export function StudioSection({
         if (isNetworkErr && uploadedUrl !== 'npy-remote') {
           if (active) {
             setNoticeMsg(
-              `Serveur Python (VITE_API_URL) hors ligne ou injoignable — traitement effectué en mode local sans perte du navigateur.`
+              'Serveur Python (VITE_API_URL) hors ligne — traitement effectué en mode local sans perte du navigateur (uint8). Les résultats du modèle .pth + LZMA restent dans Résultats et Évaluation.'
             );
           }
           return runMriCompressionPipeline(uploadedUrl, 'inn-xor', 90, 0.05);
