@@ -66,6 +66,8 @@ def _find_checkpoint_file(keywords: tuple[str, ...], explicit_env: str) -> Optio
         return None
     matched = [p for p in cands if any(k in p.name.lower() for k in keywords)]
     if not matched:
+        matched = [p for p in cands if "zeromask" not in p.name.lower()]
+    if not matched:
         return None
     matched.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     return matched[0]
@@ -87,7 +89,10 @@ def _load_inn_model():
     model_cls = getattr(module, "LosslessINNAutoencoder", None)
     if model_cls is None:
         return None, ckpt, "Classe LosslessINNAutoencoder absente.", {}
-    raw = torch.load(ckpt, map_location=DEVICE)
+    try:
+        raw = torch.load(ckpt, map_location=DEVICE, weights_only=False)
+    except TypeError:
+        raw = torch.load(ckpt, map_location=DEVICE)
     ckpt_meta: dict[str, Any] = {}
     if isinstance(raw, torch.nn.Module):
         model = raw.to(DEVICE)
@@ -305,8 +310,8 @@ async def compress(file: UploadFile = File(...)):
     except Exception:
         jp2_info = None
 
-    # Benchmark ZIP / DEFLATE niveau 6 sur les octets float32 exacts (méthode exacte Untitled1.ipynb, cellule 127)
-    zip_deflate_bytes = zlib.compress(orig_norm.astype(np.float32, copy=False).tobytes(), level=6)
+    # Benchmark ZIP / DEFLATE niveau 9 sur les octets float32 exacts
+    zip_deflate_bytes = zlib.compress(orig_norm.astype(np.float32, copy=False).tobytes(), level=9)
     zip_fair_info = {"compressedBytes": len(zip_deflate_bytes), "rawBytes": raw_bytes}
 
     return {
