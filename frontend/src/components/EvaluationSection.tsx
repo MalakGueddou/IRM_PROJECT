@@ -111,7 +111,7 @@ export function EvaluationSection({
 
         const method =
           row.id === 'inn-eval'
-            ? 'INN + 30 bits + LZMA'
+            ? 'INN + 8 plans + LZMA'
             : row.id === 'zip-eval'
               ? 'ZIP classique (zlib-9)'
               : hasOpenJpeg
@@ -120,7 +120,7 @@ export function EvaluationSection({
 
         const category =
           row.id === 'inn-eval'
-            ? 'Modèle INN + 4 plans + 30 bits + LZMA'
+            ? 'Modèle INN + 4 plans A + 4 plans résidu + LZMA'
             : row.id === 'zip-eval'
               ? 'Sans perte générique (float32)'
               : hasOpenJpeg
@@ -268,7 +268,7 @@ export function EvaluationSection({
     const comparisonBars = [
       {
         id: 'proposed',
-        label: 'INN + 30 bits + LZMA',
+        label: 'INN + 8 plans + LZMA',
         detail: 'Coupe Studio actuelle',
         bytes: proposedEntry.compressedBytes,
         reductionPct: proposedEntry.reductionPct,
@@ -297,7 +297,7 @@ export function EvaluationSection({
         id: 'correction',
         title: isExact ? 'Reconstruction bit-à-bit exacte (0 bit perdu)' : `Écart max : ${proposedEntry.maxDiff}`,
         subtitle:
-          'Encodage et décodage vérifiés sur cette coupe avec votre pipeline INN + 4 plans + résidu 30 bits + LZMA (PSNR ∞, SSIM 1,0000).',
+          'Encodage et décodage vérifiés sur cette coupe avec votre pipeline INN + 4 plans A + 4 plans résidu + LZMA (PSNR ∞, SSIM 1,0000).',
         badge: isExact ? '0 erreur' : 'Vérif.',
         tone: isExact ? ('good' as const) : ('neutral' as const),
       },
