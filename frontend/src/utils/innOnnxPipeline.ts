@@ -124,151 +124,17 @@ function pixelShuffle2xF32(src: Float32Array, h: number, w: number, c: number): 
   return out;
 }
 
-function pack30Bits(values: Uint32Array): Uint8Array {
-  const totalBits = values.length * 30;
-  const out = new Uint8Array(Math.ceil(totalBits / 8));
-  let bitBuf = 0;
-  let bitCount = 0;
-  let outIdx = 0;
-
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i] & 0x3fffffff;
-    for (let b = 29; b >= 0; b--) {
-      bitBuf = (bitBuf << 1) | ((v >>> b) & 1);
-      bitCount++;
-      if (bitCount === 8) {
-        out[outIdx++] = bitBuf;
-        bitBuf = 0;
-        bitCount = 0;
-      }
-    }
-  }
-  if (bitCount > 0) {
-    out[outIdx++] = bitBuf << (8 - bitCount);
-  }
-  return out;
-}
-
-function unpack30Bits(packed: Uint8Array, count: number): Uint32Array {
-  const out = new Uint32Array(count);
-  let byteIdx = 0;
-  let bitIdx = 0;
-  let curByte = packed[0] ?? 0;
-
-  for (let i = 0; i < count; i++) {
-    let val = 0;
-    for (let b = 0; b < 30; b++) {
-      const bit = (curByte >>> (7 - bitIdx)) & 1;
-      val = ((val << 1) | bit) >>> 0;
-      bitIdx++;
-      if (bitIdx === 8) {
-        bitIdx = 0;
-        byteIdx++;
-        curByte = packed[byteIdx] ?? 0;
-      }
-    }
-    out[i] = val >>> 0;
-  }
-  return out;
-}
-
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(bytes: Uint8Array): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function buildStoredZip(entries: { name: string; data: Uint8Array }[]): Uint8Array {
-  const encoder = new TextEncoder();
-  const localParts: Uint8Array[] = [];
-  const centralParts: Uint8Array[] = [];
-  let offset = 0;
-
-  for (const entry of entries) {
-    const nameBytes = encoder.encode(entry.name);
-    const crc = crc32(entry.data);
-    const size = entry.data.byteLength;
-
-    const localHeader = new Uint8Array(30 + nameBytes.length);
-    const lv = new DataView(localHeader.buffer);
-    lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true);
-    lv.setUint16(6, 0, true);
-    lv.setUint16(8, 0, true); // STORE
-    lv.setUint16(10, 0, true);
-    lv.setUint16(12, 0, true);
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, size, true);
-    lv.setUint32(22, size, true);
-    lv.setUint16(26, nameBytes.length, true);
-    lv.setUint16(28, 0, true);
-    localHeader.set(nameBytes, 30);
-
-    const centralHeader = new Uint8Array(46 + nameBytes.length);
-    const cv = new DataView(centralHeader.buffer);
-    cv.setUint32(0, 0x02014b50, true);
-    cv.setUint16(4, 20, true);
-    cv.setUint16(6, 20, true);
-    cv.setUint16(8, 0, true);
-    cv.setUint16(10, 0, true);
-    cv.setUint16(12, 0, true);
-    cv.setUint16(14, 0, true);
-    cv.setUint32(16, crc, true);
-    cv.setUint32(20, size, true);
-    cv.setUint32(24, size, true);
-    cv.setUint16(28, nameBytes.length, true);
-    cv.setUint16(30, 0, true);
-    cv.setUint16(32, 0, true);
-    cv.setUint16(34, 0, true);
-    cv.setUint16(36, 0, true);
-    cv.setUint32(38, 0, true);
-    cv.setUint32(42, offset, true);
-    centralHeader.set(nameBytes, 46);
-
-    localParts.push(localHeader, entry.data);
-    centralParts.push(centralHeader);
-    offset += localHeader.byteLength + size;
-  }
-
-  const centralSize = centralParts.reduce((s, p) => s + p.byteLength, 0);
-  const eocd = new Uint8Array(22);
-  const ev = new DataView(eocd.buffer);
-  ev.setUint32(0, 0x06054b50, true);
-  ev.setUint16(4, 0, true);
-  ev.setUint16(6, 0, true);
-  ev.setUint16(8, entries.length, true);
-  ev.setUint16(10, entries.length, true);
-  ev.setUint32(12, centralSize, true);
-  ev.setUint32(16, offset, true);
-  ev.setUint16(20, 0, true);
-
-  const totalLen = offset + centralSize + eocd.byteLength;
-  const out = new Uint8Array(totalLen);
-  let pos = 0;
-  for (const part of localParts) {
-    out.set(part, pos);
-    pos += part.byteLength;
-  }
-  for (const part of centralParts) {
-    out.set(part, pos);
-    pos += part.byteLength;
-  }
-  out.set(eocd, pos);
-  return out;
+function buildIrMlHeader(size: number): Uint8Array {
+  const header = new Uint8Array(8);
+  header[0] = 0x49; // I
+  header[1] = 0x52; // R
+  header[2] = 0x4d; // M
+  header[3] = 0x4c; // L
+  const dv = new DataView(header.buffer);
+  dv.setUint16(4, size, true);
+  header[6] = 2; // v2: 4 plans A + 4 plans résidu + 1 flux LZMA
+  header[7] = 0;
+  return header;
 }
 
 function bilinearResizeFloat32(
@@ -493,7 +359,8 @@ export async function runRealInnOnnxCompression(
   }
 
   // =========================================================
-  // 1. Encodage réel LosslessINNAutoencoder + IRM-INN-LZMA-v1
+  // 1. Encodage réel LosslessINNAutoencoder + IRM-INN-LZMA-v2
+  //    (4 plans A + 4 plans résidu dans 1 seul flux LZMA preset=9)
   // =========================================================
   const t0 = performance.now();
 
@@ -507,75 +374,35 @@ export async function runRealInnOnnxCompression(
   const predBits = new Uint32Array(prediction.buffer, prediction.byteOffset, prediction.length);
   const bBits = new Uint32Array(B.buffer, B.byteOffset, B.length);
   const residual = new Uint32Array(groupSize);
-  let maxRes = 0;
   let zerosB = 0;
 
   for (let i = 0; i < groupSize; i++) {
-    const r = (bBits[i] ^ predBits[i]) >>> 0;
-    residual[i] = r;
-    if (r > maxRes) maxRes = r;
+    residual[i] = (bBits[i] ^ predBits[i]) >>> 0;
     if (B[i] === 0) zerosB++;
   }
 
-  const use30Bits = maxRes < 0x40000000;
-  const residualRaw = use30Bits
-    ? pack30Bits(residual)
-    : new Uint8Array(residual.buffer, residual.byteOffset, residual.byteLength);
-
-  // 4 plans d'octets de A_encoded (float32 little-endian)
+  // 8 plans d'octets alignés (4 plans A + 4 plans résidu) -> 1 seul flux LZMA
   const aRawBytes = new Uint8Array(A.buffer, A.byteOffset, A.byteLength);
-  const planes: Uint8Array[] = [
-    new Uint8Array(groupSize),
-    new Uint8Array(groupSize),
-    new Uint8Array(groupSize),
-    new Uint8Array(groupSize),
-  ];
+  const rRawBytes = new Uint8Array(residual.buffer, residual.byteOffset, residual.byteLength);
+  const rawPlanes = new Uint8Array(groupSize * 8);
   for (let i = 0; i < groupSize; i++) {
-    planes[0][i] = aRawBytes[i * 4];
-    planes[1][i] = aRawBytes[i * 4 + 1];
-    planes[2][i] = aRawBytes[i * 4 + 2];
-    planes[3][i] = aRawBytes[i * 4 + 3];
+    rawPlanes[i] = aRawBytes[i * 4];
+    rawPlanes[groupSize + i] = aRawBytes[i * 4 + 1];
+    rawPlanes[groupSize * 2 + i] = aRawBytes[i * 4 + 2];
+    rawPlanes[groupSize * 3 + i] = aRawBytes[i * 4 + 3];
+    rawPlanes[groupSize * 4 + i] = rRawBytes[i * 4];
+    rawPlanes[groupSize * 5 + i] = rRawBytes[i * 4 + 1];
+    rawPlanes[groupSize * 6 + i] = rRawBytes[i * 4 + 2];
+    rawPlanes[groupSize * 7 + i] = rRawBytes[i * 4 + 3];
   }
 
-  const lzmaA1 = compressLzma(planes[0], 6);
-  const lzmaA2 = compressLzma(planes[1], 6);
-  const lzmaA3 = compressLzma(planes[2], 6);
-  const lzmaA4 = compressLzma(planes[3], 6);
-  const lzmaRes = compressLzma(residualRaw, 6);
+  const lzmaStream = compressLzma(rawPlanes, 9);
+  const header = buildIrMlHeader(size);
+  const compressedPayload = new Uint8Array(header.byteLength + lzmaStream.byteLength);
+  compressedPayload.set(header, 0);
+  compressedPayload.set(lzmaStream, header.byteLength);
 
   const rawBytes = origNorm.byteLength; // 65 536 o (float32)
-  const manifest = {
-    format: 'IRM-INN-LZMA-v1',
-    engine: 'onnxruntime-web',
-    images: 1,
-    input_shape: [1, 1, size, size],
-    input_dtype: 'float32',
-    original_tensor_bytes: rawBytes,
-    residual_bits: use30Bits ? 30 : 32,
-    streams: [
-      { member: 'A_byte_1.dat.lzma', compressed_bytes: lzmaA1.byteLength },
-      { member: 'A_byte_2.dat.lzma', compressed_bytes: lzmaA2.byteLength },
-      { member: 'A_byte_3.dat.lzma', compressed_bytes: lzmaA3.byteLength },
-      { member: 'A_byte_4.dat.lzma', compressed_bytes: lzmaA4.byteLength },
-      {
-        member: use30Bits ? 'residual_30bits.dat.lzma' : 'residual_32bits.dat.lzma',
-        compressed_bytes: lzmaRes.byteLength,
-      },
-    ],
-  };
-
-  const compressedPayload = buildStoredZip([
-    { name: 'A_byte_1.dat.lzma', data: lzmaA1 },
-    { name: 'A_byte_2.dat.lzma', data: lzmaA2 },
-    { name: 'A_byte_3.dat.lzma', data: lzmaA3 },
-    { name: 'A_byte_4.dat.lzma', data: lzmaA4 },
-    {
-      name: use30Bits ? 'residual_30bits.dat.lzma' : 'residual_32bits.dat.lzma',
-      data: lzmaRes,
-    },
-    { name: 'manifest.json', data: new TextEncoder().encode(JSON.stringify(manifest, null, 2)) },
-  ]);
-
   const encodeMs = performance.now() - t0;
 
   // =========================================================
@@ -583,24 +410,21 @@ export async function runRealInnOnnxCompression(
   // =========================================================
   const t1 = performance.now();
 
-  const decA1 = decompressLzma(lzmaA1);
-  const decA2 = decompressLzma(lzmaA2);
-  const decA3 = decompressLzma(lzmaA3);
-  const decA4 = decompressLzma(lzmaA4);
-  const decResRaw = decompressLzma(lzmaRes);
-
+  const decPlanes = decompressLzma(compressedPayload.subarray(8));
   const recABytes = new Uint8Array(groupSize * 4);
+  const recRBytes = new Uint8Array(groupSize * 4);
   for (let i = 0; i < groupSize; i++) {
-    recABytes[i * 4] = decA1[i];
-    recABytes[i * 4 + 1] = decA2[i];
-    recABytes[i * 4 + 2] = decA3[i];
-    recABytes[i * 4 + 3] = decA4[i];
+    recABytes[i * 4] = decPlanes[i];
+    recABytes[i * 4 + 1] = decPlanes[groupSize + i];
+    recABytes[i * 4 + 2] = decPlanes[groupSize * 2 + i];
+    recABytes[i * 4 + 3] = decPlanes[groupSize * 3 + i];
+    recRBytes[i * 4] = decPlanes[groupSize * 4 + i];
+    recRBytes[i * 4 + 1] = decPlanes[groupSize * 5 + i];
+    recRBytes[i * 4 + 2] = decPlanes[groupSize * 6 + i];
+    recRBytes[i * 4 + 3] = decPlanes[groupSize * 7 + i];
   }
   const aDecoded = new Float32Array(recABytes.buffer);
-
-  const resDecoded = use30Bits
-    ? unpack30Bits(decResRaw, groupSize)
-    : new Uint32Array(decResRaw.buffer, decResRaw.byteOffset, groupSize);
+  const resDecoded = new Uint32Array(recRBytes.buffer);
 
   const predDecode = await runOnnxPredictor(session, aDecoded);
   const predDecodeBits = new Uint32Array(
@@ -687,6 +511,6 @@ export async function runRealInnOnnxCompression(
     histogram: buildHistogram(origU8, 32),
     mseFull,
     mseBrain,
-    engineLabel: 'INN ONNX + 30 bits + LZMA (réel)',
+    engineLabel: 'INN ONNX + 8 plans + LZMA (réel)',
   };
 }
