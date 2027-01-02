@@ -65,7 +65,7 @@ export function StudioSection({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [showBrainContour, setShowBrainContour] = useState<boolean>(false);
-  const [showModelInput128, setShowModelInput128] = useState<boolean>(false);
+  const [showModelInput128, setShowModelInput128] = useState<boolean>(true);
   const [copiedHex, setCopiedHex] = useState<boolean>(false);
 
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -506,7 +506,7 @@ export function StudioSection({
               </div>
             ) : (
               <div className="aspect-square max-w-[256px] mx-auto rounded-xl bg-black overflow-hidden border border-slate-200 dark:border-white/15 flex items-center justify-center relative">
-                {uploadedUrl && uploadedUrl !== 'npy-remote' && !showModelInput128 ? (
+                {uploadedUrl && uploadedUrl !== 'npy-remote' && (!result || !showModelInput128) ? (
                   <img
                     src={uploadedUrl}
                     alt={uploadedName || 'Aperçu image IRM'}
@@ -515,7 +515,7 @@ export function StudioSection({
                 ) : result ? (
                   <canvas
                     ref={origCanvasRef}
-                    className="w-full h-full object-contain [image-rendering:pixelated]"
+                    className="w-full h-full object-contain"
                   />
                 ) : (
                   <span className="text-xs font-mono text-slate-400 px-4 text-center">
@@ -586,7 +586,7 @@ export function StudioSection({
                 {result ? (
                   <canvas
                     ref={reconCanvasRef}
-                    className="w-full h-full object-contain [image-rendering:pixelated]"
+                    className="w-full h-full object-contain"
                   />
                 ) : (
                   <span className="text-xs text-slate-400 px-4 text-center">
