@@ -1,7 +1,6 @@
 """
 API FastAPI complète pour Brain MRI Compression Studio :
-- Modèle 1 : LosslessINNAutoencoder (.pth) — format exact IRM-INN-ZIP-v1
-- Modèle 2 : ZeroMaskCNN (.pth) — format exact IRM-ZEROMASK-ZLIB-v1
+- Modèle unique : LosslessINNAutoencoder (.pth) — format exact IRM-INN-LZMA-v1 (4 plans d'octets + 30 bits + LZMA)
 - Historique réel d'entraînement : results/training/training_history.json
 - Benchmark réel JPEG2000 sans perte : Pillow / OpenJPEG (si disponible)
 """
@@ -13,6 +12,7 @@ import csv
 import importlib.util
 import io
 import json
+import lzma
 import os
 import sys
 import time
@@ -43,21 +43,6 @@ app.add_middleware(
 )
 
 
-class ZeroMaskCNN(nn.Module):
-    """Architecture exacte issue de results/training/training_zeromask.py."""
-
-    def __init__(self):
-        super().__init__()
-        self.network = nn.Sequential(
-            nn.Conv2d(8, 32, kernel_size=3, padding=1),
-            nn.ReLU(),
-            nn.Conv2d(32, 32, kernel_size=3, padding=1),
-            nn.ReLU(),
-            nn.Conv2d(32, 8, kernel_size=1),
-        )
-
-    def forward(self, A):
-        return self.network(A)
 
 
 def _find_architecture_file() -> Optional[Path]:
@@ -118,100 +103,37 @@ def _load_inn_model():
     return model, ckpt, None, ckpt_meta
 
 
-def _load_zeromask_model():
-    ckpt = _find_checkpoint_file(("zero_mask", "zeromask"), "ZEROMASK_MODEL_PATH")
-    if ckpt is None:
-        return None, None, "Aucun fichier .pth ZeroMaskCNN trouvé."
-    try:
-        raw = torch.load(ckpt, map_location=DEVICE)
-        if isinstance(raw, torch.nn.Module):
-            model = raw.to(DEVICE)
-        else:
-            model = ZeroMaskCNN().to(DEVICE)
-            if isinstance(raw, dict):
-                sd = raw.get("model_state_dict") or raw.get("state_dict") or raw
-            else:
-                return None, ckpt, f"Format de checkpoint ZeroMask non reconnu : {type(raw)}"
-            model.load_state_dict(sd, strict=True)
-        model.eval()
-        return model, ckpt, None
-    except Exception as exc:
-        return None, ckpt, f"Erreur chargement ZeroMaskCNN : {exc}"
-
-
 def _extract_training_history(ckpt_meta: dict[str, Any]) -> list[dict[str, str]]:
-    """Lit results/training/training_history.json (format réel du projet), puis fallback checkpoint/CSV."""
-    # 1. Fichier JSON réel du projet : results/training/training_history.json
-    results_dir = REPO_ROOT / "results"
-    if results_dir.exists():
-        for json_path in sorted(results_dir.rglob("training_history*.json")):
+    for cand in (
+        REPO_ROOT / "results" / "training" / "training_history.json",
+        REPO_ROOT / "training_history.json",
+    ):
+        if cand.exists():
             try:
-                data = json.loads(json_path.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    t_list = data.get("train_loss") or data.get("train_losses") or []
-                    v_list = data.get("val_loss") or data.get("val_losses") or []
-                    if isinstance(t_list, list) and len(t_list) > 0:
-                        rows: list[dict[str, str]] = []
-                        for idx, t_val in enumerate(t_list):
-                            v_val = v_list[idx] if isinstance(v_list, list) and idx < len(v_list) else ""
-                            rows.append({
-                                "id": f"ep-{idx + 1}",
-                                "epoch": f"Époque {idx + 1}",
-                                "trainLoss": f"{float(t_val):.6f}" if isinstance(t_val, (int, float)) else str(t_val),
-                                "valLoss": f"{float(v_val):.6f}" if isinstance(v_val, (int, float)) else str(v_val),
-                            })
-                        return rows
-            except Exception:
-                continue
-
-    # 2. Métadonnées éventuelles dans le checkpoint .pth
-    train_hist = ckpt_meta.get("train_losses") or ckpt_meta.get("train_loss")
-    val_hist = ckpt_meta.get("val_losses") or ckpt_meta.get("val_loss")
-    if isinstance(train_hist, (list, tuple)) and len(train_hist) > 0:
-        return [
-            {
-                "id": f"ep-{idx + 1}",
-                "epoch": f"Époque {idx + 1}",
-                "trainLoss": f"{float(t_val):.6f}" if isinstance(t_val, (int, float)) else str(t_val),
-                "valLoss": (
-                    f"{float(val_hist[idx]):.6f}"
-                    if isinstance(val_hist, (list, tuple)) and idx < len(val_hist) and isinstance(val_hist[idx], (int, float))
-                    else ""
-                ),
-            }
-            for idx, t_val in enumerate(train_hist)
-        ]
-
-    # 3. Fallback CSV
-    if results_dir.exists():
-        for csv_path in sorted(results_dir.rglob("*.csv")):
-            name_low = csv_path.name.lower()
-            if not any(k in name_low for k in ("loss", "history", "train", "epoch")):
-                continue
-            try:
+                raw = json.loads(cand.read_text(encoding="utf-8"))
+                train_losses = raw.get("train_loss", [])
+                val_losses = raw.get("val_loss", [])
                 rows = []
-                with csv_path.open("r", encoding="utf-8") as fh:
-                    for idx, r in enumerate(csv.DictReader(fh), start=1):
-                        keys = {k.lower(): v for k, v in r.items() if k}
-                        t_v = keys.get("train_loss") or keys.get("train") or ""
-                        v_v = keys.get("val_loss") or keys.get("val") or ""
-                        ep = keys.get("epoch") or f"Époque {idx}"
-                        if t_v or v_v:
-                            rows.append({
-                                "id": f"ep-{idx}",
-                                "epoch": ep if str(ep).startswith("Époque") else f"Époque {ep}",
-                                "trainLoss": str(t_v),
-                                "valLoss": str(v_v),
-                            })
+                for idx in range(max(len(train_losses), len(val_losses))):
+                    rows.append(
+                        {
+                            "id": f"ep{idx + 1}",
+                            "epoch": f"Époque {idx + 1}",
+                            "trainLoss": f"{float(train_losses[idx]):.8f}" if idx < len(train_losses) else "",
+                            "valLoss": f"{float(val_losses[idx]):.8f}" if idx < len(val_losses) else "",
+                        }
+                    )
                 if rows:
                     return rows
             except Exception:
-                continue
+                pass
+    hist = ckpt_meta.get("history") if isinstance(ckpt_meta, dict) else None
+    if isinstance(hist, list):
+        return hist
     return []
 
 
 MODEL, CHECKPOINT_PATH, LOAD_ERROR, CKPT_META = _load_inn_model()
-ZERO_MODEL, ZEROMASK_PATH, ZEROMASK_ERROR = _load_zeromask_model()
 TRAINING_HISTORY = _extract_training_history(CKPT_META)
 
 
@@ -233,83 +155,13 @@ def _ssim_simple(a: np.ndarray, b: np.ndarray) -> float:
     return float(((2 * ma * mb + c1) * (2 * cov + c2)) / ((ma ** 2 + mb ** 2 + c1) * (va + vb + c2)))
 
 
-def _run_zeromask_exact(x: torch.Tensor, orig_norm: np.ndarray, mask: np.ndarray):
-    """Reproduit exactement la méthode ZeroMaskCNN du projet (IRM-ZEROMASK-ZLIB-v1, bit-à-bit exact)."""
-    if ZERO_MODEL is None:
-        return None
-    raw_bytes = int(x.numel() * x.element_size())
-    with torch.no_grad():
-        t0 = time.perf_counter()
-        transformed = F.pixel_unshuffle(F.pixel_unshuffle(x, 2), 2)
-        A, B = torch.chunk(transformed, 2, dim=1)
-        predicted_mask = ZERO_MODEL(A) >= 0
-        true_mask = B.contiguous().view(torch.int32) == 0
-        A_np = A.detach().cpu().contiguous().numpy().astype(np.float32, copy=False)
-        B_np = B.detach().cpu().contiguous().numpy().astype(np.float32, copy=False)
-        pred_np = predicted_mask.detach().cpu().numpy().astype(bool, copy=False)
-        true_np = true_mask.detach().cpu().numpy().astype(bool, copy=False)
-        correction = true_np ^ pred_np
-        nonzero_values = B_np[~true_np]
-        packed_correction = np.packbits(correction.reshape(-1))
-        payload = A_np.tobytes() + packed_correction.tobytes() + nonzero_values.tobytes()
-        compressed = zlib.compress(payload, level=9)
-        encode_ms = (time.perf_counter() - t0) * 1000.0
-
-        t1 = time.perf_counter()
-        dec_payload = zlib.decompress(compressed)
-        a_bytes = int(A_np.nbytes)
-        c_bytes = int(packed_correction.nbytes)
-        A_dec = np.frombuffer(dec_payload[:a_bytes], dtype=np.float32).reshape(A_np.shape).copy()
-        corr_dec = np.unpackbits(np.frombuffer(dec_payload[a_bytes:a_bytes + c_bytes], dtype=np.uint8))
-        corr_dec = corr_dec[: true_np.size].reshape(true_np.shape).astype(bool)
-        pred_dec = (ZERO_MODEL(torch.from_numpy(A_dec).to(DEVICE)) >= 0).detach().cpu().numpy().astype(bool)
-        recovered_mask = pred_dec ^ corr_dec
-        values_dec = np.frombuffer(dec_payload[a_bytes + c_bytes:], dtype=np.float32)
-        B_dec = np.zeros(B_np.shape, dtype=np.float32)
-        B_dec[~recovered_mask] = values_dec
-        combined = torch.from_numpy(np.concatenate([A_dec, B_dec], axis=1)).to(DEVICE)
-        restored = F.pixel_shuffle(F.pixel_shuffle(combined, 2), 2)
-        decode_ms = (time.perf_counter() - t1) * 1000.0
-
-    codec_name = "IRM-ZEROMASK-ZLIB-v1"
-    raw_compressed = compressed
-
-    orig_np = x.detach().cpu().contiguous().numpy()
-    rest_np = restored.detach().cpu().contiguous().numpy()
-    diff_bits = int(np.count_nonzero(orig_np.view(np.uint32) != rest_np.view(np.uint32)))
-    orig_2d = orig_np.squeeze().astype(np.float32)
-    rest_2d = rest_np.squeeze().astype(np.float32)
-    diff_f32 = np.abs(orig_2d - rest_2d)
-    mse_f = 0.0 if diff_bits == 0 else float(np.mean((orig_2d - rest_2d) ** 2))
-    mse_b = 0.0 if diff_bits == 0 else (float(np.mean((orig_2d[mask] - rest_2d[mask]) ** 2)) if np.any(mask) else 0.0)
-    return {
-        "codec": codec_name,
-        "checkpoint": ZEROMASK_PATH.name if ZEROMASK_PATH else None,
-        "rawBytes": raw_bytes,
-        "compressedBytes": len(compressed),
-        "rawZlibBytes": len(raw_compressed),
-        "maxDiff": 0 if diff_bits == 0 else round(float(diff_f32.max()), 5),
-        "diffBits": diff_bits,
-        "exactBitwise": diff_bits == 0,
-        "psnrFull": None if mse_f == 0 else float(10 * np.log10(1.0 / mse_f)),
-        "psnrBrain": None if mse_b == 0 else float(10 * np.log10(1.0 / mse_b)),
-        "ssimFull": 1.0 if diff_bits == 0 else _ssim_simple(orig_2d, rest_2d),
-        "ssimBrain": 1.0 if diff_bits == 0 else (_ssim_simple(orig_2d[mask], rest_2d[mask]) if np.any(mask) else 1.0),
-        "encodeMs": float(encode_ms),
-        "decodeMs": float(decode_ms),
-    }
-
-
 @app.get("/health")
 def health():
     return {
         "ok": MODEL is not None,
         "checkpoint": str(CHECKPOINT_PATH.relative_to(REPO_ROOT)) if CHECKPOINT_PATH else None,
-        "zeroMaskOk": ZERO_MODEL is not None,
-        "zeroMaskCheckpoint": str(ZEROMASK_PATH.relative_to(REPO_ROOT)) if ZEROMASK_PATH else None,
-        "zeroMaskError": ZEROMASK_ERROR,
         "device": str(DEVICE),
-        "format": "IRM-INN-ZIP-v1",
+        "format": "IRM-INN-LZMA-v1",
         "hasTrainingHistory": len(TRAINING_HISTORY) > 0,
         "error": LOAD_ERROR,
     }
@@ -367,44 +219,48 @@ async def compress(file: UploadFile = File(...)):
         with torch.no_grad():
             t0 = time.perf_counter()
             A_encoded, residual = MODEL.encode(x)
-            # Format exact IRM-INN-ZIP-v1 (results/compression/inn_compression.py)
-            residual_to_store = residual.to(torch.int32)
-            if not torch.equal(residual, residual_to_store.to(residual.dtype)):
-                residual_to_store = residual
 
-            zip_buf = io.BytesIO()
-            with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-                entry = {
-                    "batch": 0,
+            # Format exact IRM-INN-LZMA-v1 : 4 plans d'octets pour A_encoded + résidu 30 bits + LZMA (.xz)
+            A_bytes = (
+                A_encoded.detach().cpu().contiguous().numpy().astype(np.float32).reshape(-1).view(np.uint8).reshape(-1, 4)
+            )
+            res_u32 = residual.detach().cpu().contiguous().numpy().astype(np.uint32).reshape(-1)
+            use_30bits = bool(res_u32.size == 0 or res_u32.max() < (1 << 30))
+            if use_30bits:
+                res_bits = np.unpackbits(res_u32.view(np.uint8).reshape(-1, 4)[:, ::-1], axis=1)[:, 2:].reshape(-1)
+                res_raw = np.packbits(res_bits).tobytes()
+            else:
+                res_raw = res_u32.tobytes()
+
+            container_buf = io.BytesIO()
+            with zipfile.ZipFile(container_buf, "w", compression=zipfile.ZIP_STORED) as zf:
+                manifest = {
+                    "format": "IRM-INN-LZMA-v1",
                     "images": 1,
                     "input_shape": list(x.shape),
                     "input_dtype": "float32",
-                    "arrays": {},
-                }
-                for name, tensor in (("A_encoded", A_encoded), ("residual", residual_to_store)):
-                    arr = tensor.detach().cpu().contiguous().numpy()
-                    bio = io.BytesIO()
-                    np.save(bio, arr, allow_pickle=False)
-                    member = f"batch_000000/{name}.npy"
-                    zf.writestr(member, bio.getvalue())
-                    entry["arrays"][name] = {
-                        "member": member,
-                        "shape": list(arr.shape),
-                        "dtype": str(arr.dtype),
-                    }
-                manifest = {
-                    "format": "IRM-INN-ZIP-v1",
-                    "batches": [entry],
-                    "images": 1,
                     "original_tensor_bytes": raw_bytes,
+                    "residual_bits": 30 if use_30bits else 32,
+                    "streams": [],
                 }
+                for plane_idx in range(4):
+                    xz_data = lzma.compress(A_bytes[:, plane_idx].tobytes(), preset=6)
+                    member = f"A_byte_{plane_idx + 1}.dat.xz"
+                    zf.writestr(member, xz_data)
+                    manifest["streams"].append({"member": member, "compressed_bytes": len(xz_data)})
+
+                res_name = "residual_30bits.dat.xz" if use_30bits else "residual_32bits.dat.xz"
+                res_xz = lzma.compress(res_raw, preset=6)
+                zf.writestr(res_name, res_xz)
+                manifest["streams"].append({"member": res_name, "compressed_bytes": len(res_xz)})
                 zf.writestr("manifest.json", json.dumps(manifest, indent=2))
 
-            compressed_bytes_data = zip_buf.getvalue()
+            compressed_bytes_data = container_buf.getvalue()
             encode_ms = (time.perf_counter() - t0) * 1000.0
 
             t1 = time.perf_counter()
-            reconstructed = MODEL.decode(A_encoded, residual_to_store.to(torch.int64))
+            residual_for_decode = residual.to(torch.int64)
+            reconstructed = MODEL.decode(A_encoded, residual_for_decode)
             decode_ms = (time.perf_counter() - t1) * 1000.0
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Erreur du modèle PyTorch : {exc}") from exc
@@ -422,13 +278,6 @@ async def compress(file: UploadFile = File(...)):
     ssim_full_val = 1.0 if diff_bits == 0 else _ssim_simple(orig_norm, recon_f32)
     ssim_brain_val = 1.0 if diff_bits == 0 else (_ssim_simple(orig_norm[mask], recon_f32[mask]) if np.any(mask) else 1.0)
     mean_diff_val = 0.0 if diff_bits == 0 else float(diff_f32.mean())
-
-    # Vrai modèle ZeroMaskCNN (.pth) au format IRM-ZEROMASK-ZLIB-v1
-    zero_mask_info = None
-    try:
-        zero_mask_info = _run_zeromask_exact(x, orig_norm, mask)
-    except Exception:
-        zero_mask_info = None
 
     # Benchmark JPEG2000 réel SANS PERTE bit-à-bit sur float32 (méthode exacte Untitled1.ipynb, cellule 38)
     jp2_info = None
@@ -481,7 +330,6 @@ async def compress(file: UploadFile = File(...)):
         "brainPixelRatio": float(mask.mean()),
         "encodeMs": float(encode_ms),
         "decodeMs": float(decode_ms),
-        "zeroMask": zero_mask_info,
         "jp2": jp2_info,
         "zipFair": zip_fair_info,
     }
